@@ -86,7 +86,7 @@ jobs:
             ${{ env.base_dir }}/zephyr/
             ${{ env.base_dir }}/bootloader/
             ${{ env.base_dir }}/zmk/
-          key: ${{ runner.os }}-build-${{ env.cache_name }}-${{ hashFiles('**/west.yml', '**/build.yaml', '**/*.conf', 'patches/rgb_underglow.c', 'patches/patch_qdec_sample_fifo.py', 'patches/patch_zmk_sensor_fifo.py', 'patches/patch_firmware_power.py') }}
+          key: ${{ runner.os }}-build-${{ env.cache_name }}-${{ hashFiles('**/west.yml', '**/build.yaml', '**/*.conf', 'patches/rgb_underglow.c', 'patches/patch_qdec_sample_fifo.py', 'patches/patch_zmk_sensor_fifo.py', 'patches/patch_firmware_power.py', 'patches/ws2812_widget.c') }}
           restore-keys: |
             ${{ runner.os }}-build-${{ env.cache_name }}-
             ${{ runner.os }}-build-
@@ -183,6 +183,7 @@ jobs:
           widget_file="$widget_module/src/widget.c"
 
           test -f "${GITHUB_WORKSPACE}/patches/patch_firmware_power.py"
+          test -f "${GITHUB_WORKSPACE}/patches/ws2812_widget.c"
           test -f "$saadc_file"
           test -f "$spim_file"
           test -f "$widget_file"
@@ -204,10 +205,11 @@ jobs:
 
           grep -Fq 'ZMK_SAADC_LOW_POWER_STOP_SEQUENCE_V1' "$saadc_file"
           grep -Fq 'ZMK_SPIM3_ANOMALY_195_AFTER_EACH_DISABLE_V1' "$spim_file"
-          grep -Fq 'ZMK_WS2812_IDLE_EXT_POWER_PATCH_V4' "$widget_file"
-          grep -Fq 'ws2812_idle_ext_power_prepare_wake' "$widget_file"
-          grep -Fq 'ws2812_ext_power_disable_if_unused' "$widget_file"
-          echo "SAADC, SPIM3 Anomaly 195 and WS2812 idle-power V4 fixes verified."
+          grep -Fq 'ZMK_WS2812_IDLE_EXT_POWER_PATCH_V5' "$widget_file"
+          grep -Fq 'acquire_widget_strip_locked' "$widget_file"
+          grep -Fq 'release_widget_strip_locked' "$widget_file"
+          grep -Fq 'ZMK_CORNE_RGB_RAIL_ARBITER_V5' "${{ env.base_dir }}/zmk/app/src/rgb_underglow.c"
+          echo "SAADC, SPIM3 Anomaly 195 and WS2812 idle-power V5 fixes verified."
 
       - name: West Zephyr export
         working-directory: ${{ env.base_dir }}

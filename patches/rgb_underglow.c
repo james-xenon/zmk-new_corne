@@ -19,6 +19,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <zephyr/logging/log.h>
 
@@ -176,9 +177,21 @@ static bool smoothed_pixels_initialized;
 /* IMPORTANT: do not add fields here. This exact state layout is stored in settings. */
 static struct rgb_underglow_state state;
 
-/* Temporary renderer suspension used by the WS2812 widget idle timer.
- * Unlike zmk_rgb_underglow_off(), this does not modify state.on or settings. */
+/* ZMK_CORNE_RGB_RAIL_ARBITER_V5
+ * state.on is the user's RGB preference (persisted as before).
+ * overlay_suspended means the widget owns the strip (including static LEDs).
+ * display_idle blanks both owners without altering the user's preference.
+ * Only this module changes EXT_POWER. All normal RGB writes and rail changes
+ * are serialized by rgb_rail_mutex; it never takes the widget mutex.
+ */
 static bool overlay_suspended;
+static bool display_idle;
+static bool manager_started;
+static bool renderer_running;
+K_MUTEX_DEFINE(rgb_rail_mutex);
+
+BUILD_ASSERT(IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER),
+             "Corne RGB rail arbiter requires ZMK_RGB_UNDERGLOW_EXT_POWER");
 #if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER)
 static const struct device *const ext_power = DEVICE_DT_GET(DT_INST(0, zmk_ext_power_generic));
 #endif
@@ -1052,6 +1065,14 @@ static void zmk_rgb_underglow_effect_column_pulse(void) {
 }
 
 static void zmk_rgb_underglow_tick(struct k_work *work) {
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
+    /* A timer callback may already have queued this work when RGB was turned
+     * off or the widget took ownership. Recheck here, not only in the timer. */
+    if (!manager_started || !state.on || overlay_suspended || display_idle ||
+        !renderer_running || ext_power_get(ext_power) <= 0) {
+        k_mutex_unlock(&rgb_rail_mutex);
+        return;
+    }
     switch (state.current_effect) {
     case UNDERGLOW_EFFECT_SOLID:
         zmk_rgb_underglow_effect_solid();
@@ -1173,19 +1194,69 @@ static void zmk_rgb_underglow_tick(struct k_work *work) {
     if (err < 0) {
         LOG_ERR("Failed to update the RGB strip (%d)", err);
     }
+    k_mutex_unlock(&rgb_rail_mutex);
 }
 
 K_WORK_DEFINE(underglow_tick_work, zmk_rgb_underglow_tick);
 
 static void zmk_rgb_underglow_tick_handler(struct k_timer *timer) {
-    if (!state.on || overlay_suspended) {
-        return;
-    }
-
+    /* The work handler rechecks ownership under the mutex. The timer itself
+     * runs in interrupt context and must not acquire the mutex. */
     k_work_submit_to_queue(zmk_workqueue_lowprio_work_q(), &underglow_tick_work);
 }
 
 K_TIMER_DEFINE(underglow_tick, zmk_rgb_underglow_tick_handler, NULL);
+
+/* Called with rgb_rail_mutex held. Keep the normal RGB renderer and the
+ * widget mutually exclusive. Use the existing 20 ms startup setting only
+ * when the rail actually changes from OFF to ON. */
+static int rgb_reconcile_locked(void) {
+    if (!manager_started) {
+        return 0;
+    }
+
+    const bool need_power = !display_idle && (state.on || overlay_suspended);
+    const bool need_renderer = !display_idle && state.on && !overlay_suspended;
+
+    if (!need_renderer && renderer_running) {
+        renderer_running = false;
+        k_timer_stop(&underglow_tick);
+    }
+
+    int powered = ext_power_get(ext_power);
+    if (powered < 0) {
+        return powered;
+    }
+
+    if (need_power && !powered) {
+        int rc = ext_power_enable(ext_power);
+        if (rc != 0) {
+            return rc;
+        }
+        k_sleep(K_MSEC(CONFIG_WS2812_WIDGET_EXT_POWER_STARTUP_DELAY_MS));
+    } else if (!need_power && powered) {
+        /* Latch black while the strip is still powered. Never clock a frame
+         * into an intentionally unpowered strip. GPIO OFF is still attempted
+         * even when the SPI write fails. */
+        memset(pixels, 0, sizeof(pixels));
+        memset(smoothed_pixels, 0, sizeof(smoothed_pixels));
+        smoothed_pixels_initialized = true;
+        int rc = led_strip_update_rgb(led_strip, smoothed_pixels, STRIP_NUM_PIXELS);
+        if (rc < 0) {
+            LOG_WRN("WS2812 black frame failed: %d", rc);
+        }
+        rc = ext_power_disable(ext_power);
+        if (rc != 0) {
+            return rc;
+        }
+    }
+
+    if (need_renderer && !renderer_running) {
+        renderer_running = true;
+        k_timer_start(&underglow_tick, K_NO_WAIT, K_MSEC(50));
+    }
+    return 0;
+}
 #if IS_ENABLED(CONFIG_SETTINGS)
 static int rgb_settings_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg) {
     const char *next;
@@ -1196,6 +1267,7 @@ static int rgb_settings_set(const char *name, size_t len, settings_read_cb read_
             return -EINVAL;
         }
 
+        k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
         rc = read_cb(cb_arg, &state, sizeof(state));
         if (rc >= 0) {
             /* Keep settings robust across experiments/downgrades/corruption. */
@@ -1203,12 +1275,9 @@ static int rgb_settings_set(const char *name, size_t len, settings_read_cb read_
                 state.current_effect = UNDERGLOW_EFFECT_SOLID;
                 state.animation_step = 0;
             }
-            if (state.on) {
-                k_timer_start(&underglow_tick, K_NO_WAIT, K_MSEC(50));
-            }
-            return 0;
+            rc = rgb_reconcile_locked();
         }
-
+        k_mutex_unlock(&rgb_rail_mutex);
         return rc;
     }
 
@@ -1250,10 +1319,8 @@ static int zmk_rgb_underglow_init(void) {
     state.on = zmk_usb_is_powered();
 #endif
 
-    if (state.on) {
-        k_timer_start(&underglow_tick, K_NO_WAIT, K_MSEC(50));
-    }
-
+    /* Settings (including the upstream EXT_POWER setting) load in main().
+     * The delayed widget init starts the manager afterwards. */
     return 0;
 }
 
@@ -1269,92 +1336,80 @@ int zmk_rgb_underglow_get_state(bool *on_off) {
     if (!led_strip)
         return -ENODEV;
 
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
     *on_off = state.on;
+    k_mutex_unlock(&rgb_rail_mutex);
     return 0;
 }
 
 int zmk_rgb_underglow_on(void) {
-    if (!led_strip)
+    if (!led_strip) {
         return -ENODEV;
-#if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER)
-    if (ext_power != NULL) {
-        int rc = ext_power_enable(ext_power);
-        if (rc != 0) {
-            LOG_ERR("Unable to enable EXT_POWER: %d", rc);
-        }
     }
-#endif
-
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
     state.on = true;
     state.animation_step = 0;
-    k_timer_start(&underglow_tick, K_NO_WAIT, K_MSEC(50));
-
-    return zmk_rgb_underglow_save_state();
+    int rc = rgb_reconcile_locked();
+    k_mutex_unlock(&rgb_rail_mutex);
+    int save_rc = zmk_rgb_underglow_save_state();
+    return rc != 0 ? rc : save_rc;
 }
-static void zmk_rgb_underglow_off_handler(struct k_work *work) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
-        pixels[i] = (struct led_rgb){r : 0, g : 0, b : 0};
-        smoothed_pixels[i] = (struct led_rgb){r : 0, g : 0, b : 0};
-    }
-
-    smoothed_pixels_initialized = true;
-    led_strip_update_rgb(led_strip, smoothed_pixels, STRIP_NUM_PIXELS);
-}
-
-K_WORK_DEFINE(underglow_off_work, zmk_rgb_underglow_off_handler);
 
 int zmk_rgb_underglow_off(void) {
-    if (!led_strip)
+    if (!led_strip) {
         return -ENODEV;
-#if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER)
-    if (ext_power != NULL) {
-        int rc = ext_power_disable(ext_power);
-        if (rc != 0) {
-            LOG_ERR("Unable to disable EXT_POWER: %d", rc);
-        }
     }
-#endif
-
-    k_work_submit_to_queue(zmk_workqueue_lowprio_work_q(), &underglow_off_work);
-
-    k_timer_stop(&underglow_tick);
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
     state.on = false;
-
-    return zmk_rgb_underglow_save_state();
+    int rc = rgb_reconcile_locked();
+    k_mutex_unlock(&rgb_rail_mutex);
+    int save_rc = zmk_rgb_underglow_save_state();
+    return rc != 0 ? rc : save_rc;
 }
+
+/* Acquire the strip for the widget, even if normal RGB is already OFF.
+ * RGB ON/OFF while owned updates the preference, not the widget's rail. */
 int zmk_rgb_underglow_overlay_suspend(void) {
     if (!led_strip) {
         return -ENODEV;
     }
-
-    if (overlay_suspended) {
-        return 0;
-    }
-
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
     overlay_suspended = true;
-    k_timer_stop(&underglow_tick);
-
-    /* Reuse the normal black-frame worker, but keep state.on unchanged and
-     * do not save anything to settings. */
-    k_work_submit_to_queue(zmk_workqueue_lowprio_work_q(), &underglow_off_work);
-    return 0;
+    int rc = rgb_reconcile_locked();
+    if (rc != 0) {
+        overlay_suspended = false;
+        (void)rgb_reconcile_locked();
+    } else {
+        memset(smoothed_pixels, 0, sizeof(smoothed_pixels));
+        smoothed_pixels_initialized = true;
+    }
+    k_mutex_unlock(&rgb_rail_mutex);
+    return rc;
 }
 
+/* Release to the current normal RGB preference, never a saved snapshot. */
 int zmk_rgb_underglow_overlay_resume(void) {
     if (!led_strip) {
         return -ENODEV;
     }
-
-    if (!overlay_suspended) {
-        return 0;
-    }
-
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
     overlay_suspended = false;
-    if (state.on) {
-        k_timer_start(&underglow_tick, K_NO_WAIT, K_MSEC(50));
-    }
+    int rc = rgb_reconcile_locked();
+    k_mutex_unlock(&rgb_rail_mutex);
+    return rc;
+}
 
-    return 0;
+/* The widget is the single owner of the idle policy on both halves. */
+int zmk_rgb_underglow_widget_set_idle(bool off) {
+    if (!led_strip) {
+        return -ENODEV;
+    }
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
+    manager_started = true;
+    display_idle = off;
+    int rc = rgb_reconcile_locked();
+    k_mutex_unlock(&rgb_rail_mutex);
+    return rc;
 }
 
 int zmk_rgb_underglow_calc_effect(int direction) {
@@ -1395,7 +1450,12 @@ int zmk_rgb_underglow_cycle_effect(int direction) {
 }
 
 int zmk_rgb_underglow_toggle(void) {
-    return state.on ? zmk_rgb_underglow_off() : zmk_rgb_underglow_on();
+    bool on;
+    int rc = zmk_rgb_underglow_get_state(&on);
+    if (rc != 0) {
+        return rc;
+    }
+    return on ? zmk_rgb_underglow_off() : zmk_rgb_underglow_on();
 }
 
 int zmk_rgb_underglow_set_hsb(struct zmk_led_hsb color) {

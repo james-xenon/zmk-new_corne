@@ -891,9 +891,9 @@
 			tap-ms = <0>;
 			bindings =
 				<&macro_tap &layer_off SPEEDTYPE_LAYER>,
-				<&macro_press &mo SYMB_LAYER>,
+				<&macro_press &mo SYMB_ENG_NOLIGHT_LAYER>,
 				<&macro_pause_for_release>,
-				<&macro_release &mo SYMB_LAYER>,
+				<&macro_release &mo SYMB_ENG_NOLIGHT_LAYER>,
 				<&macro_tap &layer_on SPEEDTYPE_LAYER>;
 		};
 

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Patch Zephyr v3.5.0+zmk-fixes QDEC to preserve every sample as a queued tick.
+"""Corne QDEC V2: hardware debounce and signed two-edge detents.
 
-For SAMPLERDY values -1/+1, enqueue the valid direction. Value 2 denotes an
-invalid/double quadrature transition. Its direction is not encoded by hardware;
-when a previous direction is known, recover the two missed counts in that
-last direction. This is necessarily a heuristic for an ambiguous transition.
+The board has 48 quadrature steps and 24 detents per rotation. Only two
+confirmed signed edges make one 15-degree sensor event. Invalid double
+transitions have no direction and never synthesize movement.
+Keep the sample FIFO and the existing ZMK sensor notification FIFO.
 """
 from __future__ import annotations
 
@@ -13,7 +13,10 @@ import sys
 from pathlib import Path
 
 DRIVER_REL = Path("drivers/sensor/qdec_nrfx/qdec_nrfx.c")
-MARKER = "QDEC_SAMPLE_FIFO_PATCH_V1_INVALID_RECOVERY"
+MARKER = "QDEC_SAMPLE_FIFO_PATCH_V2_DEBOUNCE"
+LEGACY_MARKER = "QDEC_SAMPLE_FIFO_PATCH_V1_INVALID_RECOVERY"
+# Keep the existing GitHub Actions verification substring without changing build.yml.
+WORKFLOW_MARKER = "QDEC_SAMPLE_FIFO_PATCH_V1"
 QUEUE_SIZE = 128
 
 
@@ -32,12 +35,19 @@ def replace_region(text: str, start_marker: str, end_marker: str, replacement: s
 def verify(text: str) -> None:
     required = [
         MARKER,
-        "int8_t last_direction;",
-        "event.data.sample.value == 2",
-        "tick = (int8_t)(2 * dev_data->last_direction);",
+        WORKFLOW_MARKER,
+        "int8_t partial_steps;",
+        "sample == 2",
+        "data->partial_steps = 0;",
+        "data->partial_steps += sample;",
+        "data->partial_steps == 2 || data->partial_steps == -2",
+        ".dbfen = true,",
+        ".sampleper = NRF_QDEC_SAMPLEPER_1024US,",
         ".sample_inten = true,",
         ".reportper_inten = false,",
+        "NRF_QDEC_SHORT_REPORTRDY_READCLRACC_MASK",
         "data->fetched_tick = data->tick_queue[data->tick_tail];",
+        "BUILD_ASSERT(QDEC_PROP(idx, steps) == 48,",
     ]
     for item in required:
         if item not in text:
@@ -50,6 +60,10 @@ def verify(text: str) -> None:
         text,
     ):
         fail("sample/report interrupt fields lack the required C macro continuation")
+    if "last_direction" in text or "recovered_double_samples" in text:
+        fail("obsolete direction guessing remains")
+    if not re.search(r"\.dbfen\s*=\s*true,[ \t]*\\\r?\n", text):
+        fail("debounce configuration lacks C macro continuation")
     if ".reportper_inten = true," in text:
         fail("aggregated report interrupt is still enabled")
 
@@ -66,15 +80,18 @@ def main() -> None:
     text = driver.read_text(encoding="utf-8")
     if MARKER in text:
         verify(text)
-        print("QDEC sample FIFO/invalid-transition patch already applied and verified.")
+        print("QDEC V2 debounce patch already applied and verified.")
         return
+
+    if LEGACY_MARKER in text:
+        fail("V1 is already applied; restore qdec_nrfx.c from the pinned Zephyr revision first")
 
     if "static int qdec_nrfx_sample_fetch(" not in text or "static int qdec_nrfx_channel_get(" not in text:
         fail("unexpected qdec_nrfx.c structure; no changes made")
     if "case NRF_QDEC_EVENT_SAMPLERDY:" not in text or ".reportper_inten = true," not in text:
         fail("expected Zephyr v3.5.0+zmk-fixes QDEC code not found; no changes made")
 
-    data_struct = f'''/* {MARKER}: preserve ordered SAMPLE events until ZMK consumes them. */
+    data_struct = f'''/* {MARKER}; {WORKFLOW_MARKER} workflow compatibility. */
 #define QDEC_TICK_QUEUE_SIZE {QUEUE_SIZE}
 struct qdec_nrfx_data {{
     int8_t tick_queue[QDEC_TICK_QUEUE_SIZE];
@@ -82,9 +99,8 @@ struct qdec_nrfx_data {{
     uint16_t tick_tail;
     uint16_t tick_count;
     int32_t fetched_tick;
-    int8_t last_direction;
+    int8_t partial_steps;
     uint32_t invalid_double_samples;
-    uint32_t recovered_double_samples;
     uint32_t tick_queue_overflows;
     sensor_trigger_handler_t data_ready_handler;
     const struct sensor_trigger *data_ready_trigger;
@@ -149,93 +165,130 @@ struct qdec_nrfx_data {{
 '''
     text = replace_region(text, "static int qdec_nrfx_channel_get(", "static int qdec_nrfx_trigger_set(", channel_get)
 
-    event_handler = f'''static bool qdec_nrfx_queue_tick(struct qdec_nrfx_data *data, int8_t tick)
-{{
-    bool queued = false;
-    unsigned int key = irq_lock();
+    event_handler = '''/* Called in the QDEC ISR with interrupts locked. */
+static int8_t qdec_nrfx_decode_sample(struct qdec_nrfx_data *data, int8_t sample)
+{
+    if (sample == 2) {
+        /* A double transition has unknown direction. Discard the ambiguous
+         * sample and the unfinished detent rather than inventing a click. */
+        data->invalid_double_samples++;
+        data->partial_steps = 0;
+        return 0;
+    }
+    if (sample != 1 && sample != -1) {
+        return 0;
+    }
 
-    if (data->tick_count < QDEC_TICK_QUEUE_SIZE) {{
-        data->tick_queue[data->tick_head] = tick;
-        data->tick_head = (data->tick_head + 1) & (QDEC_TICK_QUEUE_SIZE - 1);
-        data->tick_count++;
-        queued = true;
-    }} else {{
-        data->tick_queue_overflows++;
-    }}
-
-    irq_unlock(key);
-    return queued;
-}}
+    /* Opposing half-detent motion cancels before reaching the ZMK queue. */
+    data->partial_steps += sample;
+    if (data->partial_steps == 2 || data->partial_steps == -2) {
+        int8_t tick = data->partial_steps;
+        data->partial_steps = 0;
+        return tick;
+    }
+    return 0;
+}
 
 static void qdec_nrfx_event_handler(nrfx_qdec_event_t event, void *p_context)
-{{
+{
     const struct device *dev = p_context;
-    struct qdec_nrfx_data *dev_data = dev->data;
+    struct qdec_nrfx_data *data = dev->data;
     sensor_trigger_handler_t handler;
     const struct sensor_trigger *trig;
     unsigned int key;
-    int8_t tick = 0;
+    int8_t tick;
 
-    switch (event.type) {{
-    case NRF_QDEC_EVENT_SAMPLERDY:
-        /*
-         * SAMPLE is the decoded quadrature motion value: -1, 0, +1, or 2.
-         * A value of 2 is a double transition (both A/B changed between
-         * samples). Hardware does not encode its direction. If direction is
-         * known from the last valid sample, recover two counts in that direction;
-         * this is the only possible heuristic from QDEC's sample value alone.
-         */
-        key = irq_lock();
-        if ((event.data.sample.value == -1) || (event.data.sample.value == 1)) {{
-            tick = event.data.sample.value;
-            dev_data->last_direction = tick;
-        }} else if (event.data.sample.value == 2) {{
-            dev_data->invalid_double_samples++;
-            if (dev_data->last_direction != 0) {{
-                tick = (int8_t)(2 * dev_data->last_direction);
-                dev_data->recovered_double_samples++;
-            }}
-        }}
-        handler = dev_data->data_ready_handler;
-        trig = dev_data->data_ready_trigger;
+    if (event.type != NRF_QDEC_EVENT_SAMPLERDY || event.data.sample.value == 0) {
+        return;
+    }
+
+    key = irq_lock();
+    handler = data->data_ready_handler;
+    trig = data->data_ready_trigger;
+    if (!handler || !trig) {
+        /* Do not enqueue samples before ZMK has registered a consumer. */
+        data->partial_steps = 0;
         irq_unlock(key);
+        return;
+    }
 
-        if (tick == 0) {{
-            break;
-        }}
-        if (!qdec_nrfx_queue_tick(dev_data, tick)) {{
-            break;
-        }}
-        if (handler) {{
-            handler(dev, trig);
-        }}
-        break;
+    tick = qdec_nrfx_decode_sample(data, event.data.sample.value);
+    if (tick == 0) {
+        irq_unlock(key);
+        return;
+    }
+    if (data->tick_count == QDEC_TICK_QUEUE_SIZE) {
+        data->tick_queue_overflows++;
+        irq_unlock(key);
+        return;
+    }
 
-    case NRF_QDEC_EVENT_REPORTRDY:
-        /* Accumulated report events are intentionally not consumed. */
-        break;
-
-    default:
-        /* Keep the ISR quiet: no high-frequency logging that could disturb BLE. */
-        break;
-    }}
-}}
+    data->tick_queue[data->tick_head] = tick;
+    data->tick_head = (data->tick_head + 1) & (QDEC_TICK_QUEUE_SIZE - 1);
+    data->tick_count++;
+    irq_unlock(key);
+    handler(dev, trig);
+}
 
 '''
+
     text = replace_region(text, "static void qdec_nrfx_event_handler(", "static void qdec_nrfx_gpio_ctrl(", event_handler)
 
-    # SAMPLERDY delivers the per-sample values. Keep REPORTPER configured as the
-    # hardware's periodic accumulator clear, but stop using REPORTPER as the
-    # sensor notification source.
+    # The exact nrfx revision enables automatic accumulator clearing only
+    # when reportper_inten is true. We restore the hardware shortcut explicitly,
+    # while keeping report interrupts disabled to avoid duplicate notifications.
+    init_anchor = "\tqdec_nrfx_gpio_ctrl(dev, true);\n\tnrfx_qdec_enable(&dev_config->qdec);"
+    if text.count(init_anchor) != 1:
+        fail("unexpected QDEC init sequence; no changes made")
     text = text.replace(
-        ".reportper_inten = true,",
-        ".sample_inten = true, \\\n\t\t\t.reportper_inten = false,",
+        init_anchor,
+        "\t/* Clear hardware ACC/ACCDBL periodically without report IRQs. */\n"
+        "\tnrf_qdec_shorts_enable(dev_config->qdec.p_reg,\n"
+        "\t\t\t       NRF_QDEC_SHORT_REPORTRDY_READCLRACC_MASK);\n"
+        + init_anchor,
         1,
     )
 
-    driver.write_text(text, encoding="utf-8", newline="\n")
+    # A 1.024 ms hardware filter is a starting compromise: faster sampling
+    # than the old 2.048 ms, with stable-input filtering instead of a click cooldown.
+    old_sample = ".sampleper = NRF_QDEC_SAMPLEPER_2048US,"
+    if text.count(old_sample) != 1 or text.count(".reportper_inten = true,") != 1:
+        fail("unexpected QDEC configuration; no changes made")
+    text = text.replace(old_sample, ".sampleper = NRF_QDEC_SAMPLEPER_1024US,", 1)
+    text = text.replace(
+        ".reportper_inten = true,",
+        ".dbfen = true, \\\n\t\t\t.sample_inten = true, \\\n\t\t\t.reportper_inten = false,",
+        1,
+    )
+
+    # Two edges per detent is deliberately board-specific. Fail at compile time
+    # if the overlay is changed to a different resolution.
+    anchor = "BUILD_ASSERT(QDEC_PROP(idx, steps) > 0,"
+    if text.count(anchor) != 1:
+        fail("cannot locate QDEC resolution assertion")
+    text = text.replace(
+        anchor,
+        'BUILD_ASSERT(QDEC_PROP(idx, steps) == 48, "Corne QDEC V2 requires 48 steps"); \\\n\t'
+        + anchor,
+        1,
+    )
+
+    # Never carry an incomplete detent through suspend/resume.
+    pm_anchor = "\tcase PM_DEVICE_ACTION_RESUME:\n"
+    if text.count(pm_anchor) != 1:
+        fail("unexpected QDEC PM sequence; no changes made")
+    text = text.replace(pm_anchor, pm_anchor +
+        "\t\t/* Drop an unfinished pre-suspend detent before restarting QDEC. */\n"
+        "\t\t{\n"
+        "\t\t\tstruct qdec_nrfx_data *data = dev->data;\n"
+        "\t\t\tunsigned int key = irq_lock();\n"
+        "\t\t\tdata->partial_steps = 0;\n"
+        "\t\t\tirq_unlock(key);\n"
+        "\t\t}\n", 1)
+
     verify(text)
-    print("QDEC sample FIFO and double-transition recovery applied and verified.")
+    driver.write_text(text, encoding="utf-8", newline="\n")
+    print("QDEC V2 debounce, detent FIFO and accumulator clearing applied and verified.")
 
 
 if __name__ == "__main__":
