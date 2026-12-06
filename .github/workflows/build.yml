@@ -331,6 +331,172 @@ jobs:
             echo "No Devicetree output"
           fi
 
+      - name: Collect exact build diagnostics
+        if: ${{ success() && contains(matrix.shield, 'eyelash_corne') }}
+        shell: sh -e {0}
+        env:
+          DIAG_BASE: ${{ env.base_dir }}
+          DIAG_BUILD: ${{ env.build_dir }}
+          DIAG_WORKSPACE: ${{ github.workspace }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import subprocess
+          import zipfile
+          from pathlib import Path
+
+          base = Path(os.environ["DIAG_BASE"])
+          build = Path(os.environ["DIAG_BUILD"])
+          workspace = Path(os.environ["DIAG_WORKSPACE"])
+          paths = {
+              "zephyr": [
+                  "VERSION", "west.yml",
+                  "drivers/spi/spi_nrfx_spim.c",
+                  "drivers/spi/spi_context.h",
+                  "drivers/spi/Kconfig.nrfx",
+                  "drivers/adc/adc_nrfx_saadc.c",
+                  "drivers/adc/adc_context.h",
+                  "drivers/led_strip/ws2812_spi.c",
+                  "drivers/pwm/pwm_nrfx.c",
+                  "drivers/gpio/gpio_nrfx.c",
+                  "drivers/clock_control/clock_control_nrf.c",
+                  "kernel/idle.c",
+                  "subsys/pm/device.c",
+                  "subsys/pm/device_runtime.c",
+                  "modules/hal_nordic/nrfx",
+                  "subsys/bluetooth/host/conn.c",
+                  "subsys/bluetooth/controller/ll_sw/ull_conn.c",
+                  "subsys/bluetooth/controller/ll_sw/ull_peripheral.c",
+                  "subsys/bluetooth/controller/ll_sw/nordic/lll/lll_conn.c",
+                  "subsys/bluetooth/controller/ll_sw/nordic/lll/lll_peripheral.c",
+                  "subsys/bluetooth/controller/ll_sw/nordic/lll/lll_clock.c",
+                  "boards/arm/nice_nano",
+              ],
+              "modules/hal/nordic": [
+                  "nrfx/drivers/src/nrfx_spim.c",
+                  "nrfx/drivers/src/nrfx_spim.c.before_power_patch.bak",
+                  "nrfx/drivers/src/nrfx_saadc.c",
+                  "nrfx/drivers/include/nrfx_spim.h",
+                  "nrfx/drivers/include/nrfx_saadc.h",
+                  "nrfx/hal/nrf_spim.h",
+                  "nrfx/hal/nrf_saadc.h",
+                  "nrfx/haly/nrfy_spim.h",
+                  "nrfx/haly/nrfy_saadc.h",
+                  "nrfx/mdk/nrf52840.h",
+                  "nrfx/mdk/nrf52840_bitfields.h",
+                  "nrfx/mdk/nrf52_erratas.h",
+                  "nrfx/mdk/nrf52840_erratas.h",
+                  "nrfx/templates/nrfx_config_nrf52840.h",
+              ],
+              "zmk": [
+                  "app/west.yml", "app/Kconfig.defaults",
+                  "app/src/ext_power_generic.c",
+                  "app/src/rgb_underglow.c",
+                  "app/src/backlight.c",
+                  "app/src/battery.c",
+                  "app/src/activity.c",
+                  "app/src/pm.c",
+                  "app/src/behavior_queue.c",
+                  "app/src/ble.c",
+                  "app/src/split",
+                  "app/src/display",
+                  "app/module/drivers/kscan",
+                  "app/module/drivers/sensor/battery",
+                  "app/boards/shields/nice_view",
+                  "app/boards/arm/nice_nano",
+              ],
+              "zmk-ws2812-driver": ["src", "Kconfig", "CMakeLists.txt", "include"],
+          }
+          build_paths = [
+              "zephyr/zephyr.elf",
+              "zephyr/zephyr.map",
+              "zephyr/.config",
+              "zephyr/zephyr.dts",
+              "zephyr/zmk.uf2",
+              "zephyr/include/generated/autoconf.h",
+              "zephyr/include/generated/zephyr/autoconf.h",
+              "zephyr/include/generated/devicetree_generated.h",
+              "zephyr/include/generated/zephyr/devicetree_generated.h",
+              "zephyr/include/generated/nrfx_config.h",
+              "CMakeCache.txt",
+              "compile_commands.json",
+              "build.ninja",
+          ]
+          required = [
+              build / "zephyr/zephyr.elf",
+              build / "zephyr/zephyr.map",
+              build / "zephyr/.config",
+              build / "zephyr/zephyr.dts",
+              base / "zephyr/drivers/spi/spi_nrfx_spim.c",
+              base / "zephyr/drivers/adc/adc_nrfx_saadc.c",
+              base / "modules/hal/nordic/nrfx/drivers/src/nrfx_spim.c",
+              base / "zmk/app/src/ext_power_generic.c",
+              base / "zmk/app/src/rgb_underglow.c",
+              base / "zmk-ws2812-driver/src/widget.c",
+          ]
+          for p in required:
+              if not p.is_file():
+                  raise RuntimeError(f"Required diagnostic input not found: {p}")
+
+          missing = []
+          recorded = set()
+          revisions = []
+          dest = build / "corne-diagnostics.zip"
+          with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED,
+                               compresslevel=6) as out:
+              def collect(root, relative, prefix):
+                  path = root / relative
+                  if not path.exists():
+                      missing.append(f"{prefix}/{relative}")
+                      return
+                  entries = [path] if path.is_file() else sorted(path.rglob("*"))
+                  for entry in entries:
+                      if not entry.is_file() or entry.is_symlink():
+                          continue
+                      name = prefix + "/" + entry.relative_to(root).as_posix()
+                      if name not in recorded:
+                          out.write(entry, name)
+                          recorded.add(name)
+
+              for module, items in paths.items():
+                  module_dir = base / module
+                  result = subprocess.run(
+                      ["git", "-C", str(module_dir), "rev-parse", "HEAD"],
+                      capture_output=True, text=True, check=True)
+                  revisions.append(f"{module}: {result.stdout.strip()}")
+                  for item in items:
+                      collect(module_dir, item, module)
+              for item in build_paths:
+                  collect(build, item, "build")
+              collect(base / "zephyr", "drivers/adc/adc_nrfx_saadc.c.before_power_patch.bak", "zephyr")
+              for item in ("build.yaml", "config", "boards/shields/eyelash_corne",
+                           "patches", "src", "dts"):
+                  collect(workspace, item, "project")
+              result = subprocess.run(
+                  ["git", "-C", str(workspace), "rev-parse", "HEAD"],
+                  capture_output=True, text=True, check=True)
+              revisions.append(f"project: {result.stdout.strip()}")
+              out.writestr("diagnostics_report.txt",
+                           "REVISIONS\n" +
+                           "\n".join(revisions) +
+                           "\n\nMISSING OPTIONAL FILES\n" +
+                           "\n".join(missing) +
+                           "\n\nCOLLECTED FILES\n" +
+                           "\n".join(sorted(recorded)) + "\n")
+          with zipfile.ZipFile(dest) as check:
+              assert check.testzip() is None
+          print(f"Collected {len(recorded)} files: {dest.stat().st_size / 1048576:.2f} MiB")
+          PY
+
+      - name: Upload exact build diagnostics
+        if: ${{ success() && contains(matrix.shield, 'eyelash_corne') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics-${{ env.artifact_name }}
+          path: ${{ env.build_dir }}/corne-diagnostics.zip
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Rename artifacts
         shell: sh -x {0}
         run: |
