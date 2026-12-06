@@ -151,6 +151,7 @@ layer 8 -> English numbers persistent, left half cyan only when latched
 #define NUMB_NOLIGHT_LAYER            4
 #define SYMB_ENG_LAYER                7
 #define NUMB_ENG_NOLIGHT_LAYER        8
+#define SYMB_ENG_NOLIGHT_LAYER        9
 #define NAV2_LAYER                    13
 #define GAMING1_LAYER                 16
 #define SPEEDTYPE_LAYER               19
@@ -184,7 +185,7 @@ LEFTHAND layer 20 is not here because keymap explicitly calls
  * white/red layer-toggle confirmation.
  *
  * Pair only the transitions that actually exist in the keymap:
- *   SPEEDTYPE -> SYMB_LAYER
+ *   SPEEDTYPE -> SYMB_ENG_NOLIGHT_LAYER
  *   SPEEDTYPE -> NUMB_ENG_NOLIGHT_LAYER
  *   GAMING1   -> NUMB_NOLIGHT_LAYER
  *
@@ -1267,7 +1268,7 @@ static bool layer_is_automatic_toggle_layer(uint8_t layer) {
 
 static bool layer_is_silent_transition_pair(uint8_t parent_layer, uint8_t target_layer) {
 	if (parent_layer == SPEEDTYPE_LAYER) {
-		return target_layer == SYMB_LAYER ||
+		return target_layer == SYMB_ENG_NOLIGHT_LAYER ||
 		       target_layer == NUMB_ENG_NOLIGHT_LAYER;
 	}
 
