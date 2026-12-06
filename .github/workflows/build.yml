@@ -331,13 +331,31 @@ jobs:
             echo "No Devicetree output"
           fi
 
-      - name: Collect exact build diagnostics
+      - name: Rename artifacts
+        shell: sh -x {0}
+        run: |
+          mkdir -p "${{ env.build_dir }}/artifacts"
+          if [ -f "${{ env.build_dir }}/zephyr/zmk.uf2" ]; then
+            cp "${{ env.build_dir }}/zephyr/zmk.uf2" \
+               "${{ env.build_dir }}/artifacts/${{ env.artifact_name }}.uf2"
+          elif [ -f "${{ env.build_dir }}/zephyr/zmk.bin" ]; then
+            cp "${{ env.build_dir }}/zephyr/zmk.bin" \
+               "${{ env.build_dir }}/artifacts/${{ env.artifact_name }}.bin"
+          fi
+
+      - name: Archive (${{ env.display_name }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifact-${{ env.artifact_name }}
+          path: ${{ env.build_dir }}/artifacts
+
+      - name: Collect exact build diagnostics (v2)
+        continue-on-error: true
         if: ${{ success() && contains(matrix.shield, 'eyelash_corne') }}
         shell: sh -e {0}
         env:
           DIAG_BASE: ${{ env.base_dir }}
           DIAG_BUILD: ${{ env.build_dir }}
-          DIAG_WORKSPACE: ${{ github.workspace }}
         run: |
           python3 - <<'PY'
           import os
@@ -347,7 +365,7 @@ jobs:
 
           base = Path(os.environ["DIAG_BASE"])
           build = Path(os.environ["DIAG_BUILD"])
-          workspace = Path(os.environ["DIAG_WORKSPACE"])
+          workspace = Path(os.environ["GITHUB_WORKSPACE"])
           paths = {
               "zephyr": [
                   "VERSION", "west.yml",
@@ -408,6 +426,8 @@ jobs:
               "zmk-ws2812-driver": ["src", "Kconfig", "CMakeLists.txt", "include"],
           }
           build_paths = [
+              "zephyr/zmk.elf",
+              "zephyr/zmk.map",
               "zephyr/zephyr.elf",
               "zephyr/zephyr.map",
               "zephyr/.config",
@@ -422,21 +442,22 @@ jobs:
               "compile_commands.json",
               "build.ninja",
           ]
-          required = [
-              build / "zephyr/zephyr.elf",
-              build / "zephyr/zephyr.map",
-              build / "zephyr/.config",
-              build / "zephyr/zephyr.dts",
-              base / "zephyr/drivers/spi/spi_nrfx_spim.c",
-              base / "zephyr/drivers/adc/adc_nrfx_saadc.c",
-              base / "modules/hal/nordic/nrfx/drivers/src/nrfx_spim.c",
-              base / "zmk/app/src/ext_power_generic.c",
-              base / "zmk/app/src/rgb_underglow.c",
-              base / "zmk-ws2812-driver/src/widget.c",
-          ]
-          for p in required:
-              if not p.is_file():
-                  raise RuntimeError(f"Required diagnostic input not found: {p}")
+          # The actual firmware basename is selected by Kconfig.
+          # The user's build logs confirm CONFIG_KERNEL_BIN_NAME="zmk".
+          config_path = build / "zephyr/.config"
+          if config_path.is_file():
+              for line in config_path.read_text(errors="replace").splitlines():
+                  if line.startswith("CONFIG_KERNEL_BIN_NAME="):
+                      name = line.split("=", 1)[1].strip('"')
+                      if name and Path(name).name == name:
+                          build_paths.extend([f"zephyr/{name}.elf", f"zephyr/{name}.map"])
+                      break
+          # Include either map/ELF naming convention without failing on
+          # missing optional files or on version-specific file layouts.
+          for pattern in ("*.elf", "*.map"):
+              for p in (build / "zephyr").glob(pattern):
+                  if not p.name.startswith("zephyr_pre"):
+                      build_paths.append(p.relative_to(build).as_posix())
 
           missing = []
           recorded = set()
@@ -461,9 +482,11 @@ jobs:
               for module, items in paths.items():
                   module_dir = base / module
                   result = subprocess.run(
-                      ["git", "-C", str(module_dir), "rev-parse", "HEAD"],
-                      capture_output=True, text=True, check=True)
-                  revisions.append(f"{module}: {result.stdout.strip()}")
+                      ["git", "-c", f"safe.directory={module_dir}",
+                       "-C", str(module_dir), "rev-parse", "HEAD"],
+                      capture_output=True, text=True, check=False)
+                  revision = result.stdout.strip() if result.returncode == 0 else "unavailable"
+                  revisions.append(f"{module}: {revision}")
                   for item in items:
                       collect(module_dir, item, module)
               for item in build_paths:
@@ -473,9 +496,11 @@ jobs:
                            "patches", "src", "dts"):
                   collect(workspace, item, "project")
               result = subprocess.run(
-                  ["git", "-C", str(workspace), "rev-parse", "HEAD"],
-                  capture_output=True, text=True, check=True)
-              revisions.append(f"project: {result.stdout.strip()}")
+                  ["git", "-c", f"safe.directory={workspace}",
+                   "-C", str(workspace), "rev-parse", "HEAD"],
+                  capture_output=True, text=True, check=False)
+              revision = result.stdout.strip() if result.returncode == 0 else "unavailable"
+              revisions.append(f"project: {revision}")
               out.writestr("diagnostics_report.txt",
                            "REVISIONS\n" +
                            "\n".join(revisions) +
@@ -486,9 +511,13 @@ jobs:
           with zipfile.ZipFile(dest) as check:
               assert check.testzip() is None
           print(f"Collected {len(recorded)} files: {dest.stat().st_size / 1048576:.2f} MiB")
+          if not any(name.endswith(".elf") and name.startswith("build/zephyr/")
+                     for name in recorded):
+              print("::warning::No final ELF collected; see diagnostics_report.txt")
           PY
 
       - name: Upload exact build diagnostics
+        continue-on-error: true
         if: ${{ success() && contains(matrix.shield, 'eyelash_corne') }}
         uses: actions/upload-artifact@v4
         with:
@@ -496,24 +525,6 @@ jobs:
           path: ${{ env.build_dir }}/corne-diagnostics.zip
           if-no-files-found: error
           retention-days: 7
-
-      - name: Rename artifacts
-        shell: sh -x {0}
-        run: |
-          mkdir -p "${{ env.build_dir }}/artifacts"
-          if [ -f "${{ env.build_dir }}/zephyr/zmk.uf2" ]; then
-            cp "${{ env.build_dir }}/zephyr/zmk.uf2" \
-               "${{ env.build_dir }}/artifacts/${{ env.artifact_name }}.uf2"
-          elif [ -f "${{ env.build_dir }}/zephyr/zmk.bin" ]; then
-            cp "${{ env.build_dir }}/zephyr/zmk.bin" \
-               "${{ env.build_dir }}/artifacts/${{ env.artifact_name }}.bin"
-          fi
-
-      - name: Archive (${{ env.display_name }})
-        uses: actions/upload-artifact@v4
-        with:
-          name: artifact-${{ env.artifact_name }}
-          path: ${{ env.build_dir }}/artifacts
 
   merge:
     runs-on: ubuntu-latest
