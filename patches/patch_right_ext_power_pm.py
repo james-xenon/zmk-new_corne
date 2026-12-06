@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import stat
 import tempfile
 from pathlib import Path
@@ -190,26 +191,100 @@ def once(src: str, old: str, new: str, label: str) -> str:
         raise RuntimeError(f"{label}: expected exactly one anchor, got {src.count(old)}")
     return src.replace(old, new, 1)
 
+def c_function_span(src: str, name: str, parameter_suffix: str = "") -> tuple[int, int]:
+    """Locate a complete C function by signature, ignoring formatting.
+    Match braces outside of strings, character literals and comments.
+    """
+    signature = (
+        r"(?m)^[ \t]*static\s+int\s+" + re.escape(name)
+        + r"\s*\(\s*const\s+struct\s+device\s*\*\s*dev"
+        + parameter_suffix + r"\s*\)\s*\{"
+    )
+    matches = list(re.finditer(signature, src))
+    if len(matches) != 1:
+        raise RuntimeError(f"{name}: expected one function definition, found {len(matches)}")
+    m = matches[0]
+    tokens = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[{}]')
+    depth = 1
+    for t in tokens.finditer(src, m.end()):
+        if t.group() == "{":
+            depth += 1
+        elif t.group() == "}":
+            depth -= 1
+            if depth == 0:
+                return m.start(), t.end()
+    raise RuntimeError(f"{name}: unterminated function body")
+
+def compact_c(src: str) -> str:
+    """Compare C structure without depending on indentation or blank lines."""
+    return re.sub(r"\s+", "", src)
+
+def require_parts(src: str, parts: tuple[str, ...], label: str) -> None:
+    compact = compact_c(src)
+    for part in parts:
+        if compact_c(part) not in compact:
+            raise RuntimeError(f"{label}: unexpected original function; missing {part!r}")
+
 def patch_driver(src: str) -> str:
     if DRIVER_MARKER in src:
         if (NEW_DATA not in src or NEW_API not in src or NEW_PM not in src
-                or GUARD not in src or "#if IS_ENABLED(CONFIG_SETTINGS)" in src):
+                or GUARD not in src or re.search(r"(?m)^\s*#\s*if\s+IS_ENABLED\s*\(\s*CONFIG_SETTINGS\s*\)", src)):
             raise RuntimeError("Incomplete or modified right power patch")
         return src
+
+    # The old struct anchor was already accepted in the user's actual
+    # v0.3.0 build log. Preserve that check.
     src = once(src, OLD_DATA, NEW_DATA, "ZMK v0.3.0 driver data")
-    src = once(src, OLD_API, NEW_API, "ZMK v0.3.0 driver API")
-    src = once(src, OLD_PM, NEW_PM, "ZMK v0.3.0 PM callback")
+
+    # The former V2 matched THREE functions as one literal block. A blank
+    # line (or any formatting variation) between them made the build fail.
+    # Locate each independently and retain all unrelated source code.
+    names = ("ext_power_generic_enable", "ext_power_generic_disable",
+             "ext_power_generic_get")
+    spans = [c_function_span(src, name) for name in names]
+    for (a, b), name in zip(spans, names):
+        if name.endswith("_get"):
+            require_parts(src[a:b], ("data->status",), name)
+        else:
+            on = name.endswith("_enable")
+            require_parts(src[a:b], ("gpio_pin_set_dt(", "control_gpios_count",
+                                     "data->status = " + ("true" if on else "false"),
+                                     "ext_power_save_state("), name)
+    # These are adjacent definitions in upstream ZMK. Only whitespace and
+    # comments may appear between them; never discard unrelated code.
+    if not spans[0][1] <= spans[1][0] <= spans[1][1] <= spans[2][0]:
+        raise RuntimeError("Unexpected order of EXT_POWER API functions")
+    for left, right in zip(spans, spans[1:]):
+        gap = src[left[1]:right[0]]
+        if re.sub(r"/\*[\s\S]*?\*/|//[^\n]*|\s+", "", gap):
+            raise RuntimeError("Unexpected code between EXT_POWER API functions")
+    # Keep existing separating comments if there are any.
+    gaps = "".join(src[a[1]:b[0]] for a, b in zip(spans, spans[1:]))
+    src = src[:spans[0][0]] + NEW_API.rstrip("\n") + gaps + src[spans[2][1]:]
+
+    pm_span = c_function_span(src, "ext_power_generic_pm_action",
+                              r"\s*,\s*enum\s+pm_device_action\s+action")
+    require_parts(src[pm_span[0]:pm_span[1]],
+                  ("PM_DEVICE_ACTION_RESUME", "PM_DEVICE_ACTION_SUSPEND",
+                   "ext_power_generic_enable(dev)", "ext_power_generic_disable(dev)"),
+                  "ZMK v0.3.0 PM callback")
+    src = src[:pm_span[0]] + NEW_PM + src[pm_span[1]:]
+
     src = once(src, "#if DT_HAS_COMPAT_STATUS_OKAY(DT_DRV_COMPAT)\n",
                "#if DT_HAS_COMPAT_STATUS_OKAY(DT_DRV_COMPAT)\n" + GUARD,
                "right-only guard")
-    # All remaining SETTINGS blocks belong exclusively to this raw rail.
-    # Disable them only in this right-only translation unit. The RGB and
-    # widget settings handlers in their own files are entirely unchanged.
-    settings = "#if IS_ENABLED(CONFIG_SETTINGS)"
-    if src.count(settings) != 5:
-        raise RuntimeError("Unexpected external-power settings layout")
-    src = src.replace(settings,
-                      "#if 0 /* Right rail state is derived, not persistent. */")
+    # The settings handler, its work item, init, initializer and save
+    # function are the five remaining settings blocks in this driver.
+    # Ignore preprocessor whitespace; keep the structural safety check.
+    settings = r"(?m)^[ \t]*#[ \t]*if[ \t]+IS_ENABLED[ \t]*\([ \t]*CONFIG_SETTINGS[ \t]*\)"
+    for part in ("SETTINGS_STATIC_HANDLER_DEFINE(ext_power,",
+                 "k_work_init_delayable(&ext_power_save_work,",
+                 ".settings_init = false"):
+        require_parts(src, (part,), "EXT_POWER settings layout")
+    src, count = re.subn(settings,
+                         "#if 0 /* Right rail state is derived, not persistent. */", src)
+    if count != 5:
+        raise RuntimeError(f"Unexpected external-power settings layout: {count} blocks, expected 5")
     return src
 
 def patch_rgb(src: str) -> str:
@@ -242,7 +317,13 @@ def main() -> None:
              args.zmk_dir / "app/src/rgb_underglow.c")
     originals = [path.read_bytes() for path in paths]
     sources = [data.decode("utf-8").replace("\r\n", "\n") for data in originals]
-    updated = [patch_driver(sources[0]), patch_rgb(sources[1])]
+    try:
+        updated = [patch_driver(sources[0]), patch_rgb(sources[1])]
+    except RuntimeError:
+        print("Unmodified upstream EXT_POWER driver for diagnosis:", flush=True)
+        for number, line in enumerate(sources[0].splitlines(), 1):
+            print(f"{number:04d}: {line}")
+        raise
     modes = [stat.S_IMODE(path.stat().st_mode) for path in paths]
     # Both transforms must succeed before writing. Preserve source modes.
     written = []
@@ -256,7 +337,7 @@ def main() -> None:
         for i in reversed(written):
             atomic_write(paths[i], originals[i], modes[i])
         raise
-    print("Right rail PM V2: source guards passed; raw rail settings disabled; "
+    print("Right rail PM V2.1: source guards passed; raw rail settings disabled; "
           "physical OFF and logical OFF reconciled; left source untouched.")
 
 if __name__ == "__main__":
