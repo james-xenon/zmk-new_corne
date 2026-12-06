@@ -86,7 +86,7 @@ jobs:
             ${{ env.base_dir }}/zephyr/
             ${{ env.base_dir }}/bootloader/
             ${{ env.base_dir }}/zmk/
-          key: ${{ runner.os }}-build-${{ env.cache_name }}-${{ hashFiles('**/west.yml', '**/build.yaml', '**/*.conf', 'patches/rgb_underglow.c', 'patches/patch_qdec_sample_fifo.py', 'patches/patch_zmk_sensor_fifo.py', 'patches/patch_firmware_power.py', 'patches/ws2812_widget.c') }}
+          key: ${{ runner.os }}-build-${{ env.cache_name }}-${{ hashFiles('**/west.yml', '**/build.yaml', '**/*.conf', 'patches/rgb_underglow.c', 'patches/patch_qdec_sample_fifo.py', 'patches/patch_zmk_sensor_fifo.py', 'patches/patch_firmware_power.py', 'patches/ws2812_widget.c', 'patches/patch_right_ext_power_pm.py') }}
           restore-keys: |
             ${{ runner.os }}-build-${{ env.cache_name }}-
             ${{ runner.os }}-build-
@@ -110,7 +110,7 @@ jobs:
           fi
 
           if git -C "$zmk_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-            git -C "$zmk_dir" restore --source=HEAD -- app/src/sensors.c app/src/battery.c
+            git -C "$zmk_dir" restore --source=HEAD -- app/src/sensors.c app/src/battery.c app/src/ext_power_generic.c
           fi
 
       - name: West Init
@@ -211,6 +211,25 @@ jobs:
           grep -Fq 'ZMK_CORNE_RGB_RAIL_ARBITER_V5' "${{ env.base_dir }}/zmk/app/src/rgb_underglow.c"
           echo "SAADC, SPIM3 Anomaly 195 and WS2812 idle-power V5 fixes verified."
 
+      - name: Restore upstream EXT_POWER source (all builds)
+        shell: sh -e {0}
+        run: |
+          set -eu
+          zmk_dir="${{ env.base_dir }}/zmk"
+          git -C "$zmk_dir" restore --source=HEAD -- app/src/ext_power_generic.c
+          git -C "$zmk_dir" diff --exit-code -- app/src/ext_power_generic.c
+
+      - name: Apply right-only EXT_POWER PM and ownership fix V2
+        if: ${{ contains(matrix.shield, 'eyelash_corne_right') }}
+        shell: sh -e {0}
+        run: |
+          set -eu
+          zmk_dir="${{ env.base_dir }}/zmk"
+          python3 "${GITHUB_WORKSPACE}/patches/patch_right_ext_power_pm.py" "$zmk_dir"
+          grep -Fq 'CORNE_RIGHT_EXT_POWER_PM_V2' "$zmk_dir/app/src/ext_power_generic.c"
+          grep -Fq 'CORNE_RIGHT_RAIL_CANCEL_REQUEST_V2' "$zmk_dir/app/src/rgb_underglow.c"
+          echo "Right-only power fix applied to the actual build sources."
+
       - name: West Zephyr export
         working-directory: ${{ env.base_dir }}
         run: west zephyr-export
@@ -226,6 +245,34 @@ jobs:
             -DZMK_CONFIG=${{ env.base_dir }}/config \
             ${{ env.extra_cmake_args }} \
             ${{ matrix.cmake-args }}
+
+      - name: Verify right-only power fix and left isolation
+        if: ${{ success() && contains(matrix.shield, 'eyelash_corne') }}
+        shell: sh -e {0}
+        env:
+          shield: ${{ matrix.shield }}
+        run: |
+          set -eu
+          zmk_dir="${{ env.base_dir }}/zmk"
+          config_file="${{ env.build_dir }}/zephyr/.config"
+          test -f "$config_file"
+          case "$shield" in
+            *eyelash_corne_right*)
+              grep -Fqx 'CONFIG_SHIELD_EYELASH_CORNE_RIGHT=y' "$config_file"
+              grep -Fqx 'CONFIG_ZMK_SPLIT=y' "$config_file"
+              if grep -Fqx 'CONFIG_ZMK_SPLIT_ROLE_CENTRAL=y' "$config_file"; then
+                echo "ERROR: right power fix must not run in a central build." >&2
+                exit 1
+              fi
+              grep -Fq 'CORNE_RIGHT_EXT_POWER_PM_V2' "$zmk_dir/app/src/ext_power_generic.c"
+              grep -Fq 'CORNE_RIGHT_RAIL_CANCEL_REQUEST_V2' "$zmk_dir/app/src/rgb_underglow.c"
+              ;;
+            *eyelash_corne_left*)
+              git -C "$zmk_dir" diff --exit-code -- app/src/ext_power_generic.c
+              cmp "${GITHUB_WORKSPACE}/patches/rgb_underglow.c" "$zmk_dir/app/src/rgb_underglow.c"
+              echo "Left EXT_POWER and RGB sources are unchanged."
+              ;;
+          esac
 
       - name: Verify QDEC per-sample FIFO fix on left
         if: ${{ success() && contains(matrix.shield, 'eyelash_corne_left') }}
