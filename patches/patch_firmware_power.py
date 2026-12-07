@@ -2,8 +2,8 @@
 """Apply narrow low-power fixes to this Corne's pinned ZMK/Zephyr modules.
 
 Targets:
-  1) Zephyr v3.5.0+zmk-fixes SAADC STOP/disable sequence, including clearing
-     the pending IRQ through nrfx_glue.
+  1) Zephyr v3.5.0+zmk-fixes SAADC STOP/disable sequence, including
+     a bounded wait for STOPPED; no unconditional NVIC pending clear.
   2) The manifest-pinned hal_nordic nrfx_spim.c Anomaly 195 workaround
      after every SPIM3 disable.
   3) james-xenon/zmk-ws2812-driver: power the WS2812 rail down while the
@@ -25,16 +25,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-SAADC_PATCH_MARKER = b"ZMK_SAADC_LOW_POWER_STOP_SEQUENCE_V1"
-SAADC_IRQ_MARKER = b"ZMK_SAADC_IRQ_PENDING_CLEAR_V2"
-SAADC_INCLUDE_ANCHOR = b"#include <zephyr/irq.h>\n"
-SAADC_GLUE_INCLUDE = b"#include <nrfx_glue.h>\n"
+SAADC_PATCH_MARKER = b"ZMK_SAADC_STOP_CONFIRMED_V3"
+SAADC_UPSTREAM_SHA256 = "91feca731160fae6fffd54a668fe5f014f6da0cb6a83b5089c35dab6d6c2f2c6"
 SAADC_STOP_ANCHOR = (
     b"\t\tnrf_saadc_task_trigger(NRF_SAADC, NRF_SAADC_TASK_STOP);\n"
     b"\t\tnrf_saadc_disable(NRF_SAADC);"
 )
-SAADC_OLD_IRQ_CLEAR = b"irq_clear_pending(DT_INST_IRQN(0));"
-SAADC_NEW_IRQ_CLEAR = b"NRFX_IRQ_PENDING_CLEAR(DT_INST_IRQN(0));"
 
 SPIM_PATCH_MARKER = b"ZMK_SPIM3_ANOMALY_195_AFTER_EACH_DISABLE_V1"
 
@@ -64,57 +60,37 @@ def _require_once(source: bytes, anchor: bytes, path: Path, description: str) ->
 
 
 def _patch_saadc(path: Path) -> Change:
-    if not path.is_file():
-        raise RuntimeError(f"file not found: {path}")
-
     original = path.read_bytes()
-    updated = original
-
-    if SAADC_PATCH_MARKER in updated:
-        if SAADC_OLD_IRQ_CLEAR in updated:
-            if updated.count(SAADC_OLD_IRQ_CLEAR) != 1:
-                raise RuntimeError(
-                    f"{path}: expected one legacy irq_clear_pending() call"
-                )
-            updated = updated.replace(SAADC_OLD_IRQ_CLEAR, SAADC_NEW_IRQ_CLEAR, 1)
-        elif SAADC_NEW_IRQ_CLEAR not in updated:
-            raise RuntimeError(
-                f"{path}: SAADC patch marker exists but IRQ-clear call is unknown"
-            )
-    else:
-        _require_once(updated, SAADC_STOP_ANCHOR, path, "SAADC STOP/disable")
-        replacement = (
-            b"\t\tnrf_saadc_task_trigger(NRF_SAADC, NRF_SAADC_TASK_STOP);\n"
-            b"\t\t/* ZMK_SAADC_LOW_POWER_STOP_SEQUENCE_V1\n"
-            b"\t\t * Clear STOPPED and the latched NVIC pending bit before disabling\n"
-            b"\t\t * the SAADC analog core. Use the IRQ-clear API from nrfx_glue.\n"
-            b"\t\t */\n"
-            b"\t\tnrf_saadc_event_clear(NRF_SAADC, NRF_SAADC_EVENT_STOPPED);\n"
-            b"\t\t/* ZMK_SAADC_IRQ_PENDING_CLEAR_V2 */\n"
-            b"\t\tNRFX_IRQ_PENDING_CLEAR(DT_INST_IRQN(0));\n"
-            b"\t\tnrf_saadc_disable(NRF_SAADC);"
-        )
-        updated = updated.replace(SAADC_STOP_ANCHOR, replacement, 1)
-
-    if SAADC_GLUE_INCLUDE not in updated:
-        _require_once(updated, SAADC_INCLUDE_ANCHOR, path, "<zephyr/irq.h> include")
-        updated = updated.replace(
-            SAADC_INCLUDE_ANCHOR,
-            SAADC_INCLUDE_ANCHOR + SAADC_GLUE_INCLUDE,
-            1,
-        )
-
-    if SAADC_NEW_IRQ_CLEAR not in updated:
-        raise RuntimeError(f"{path}: NRFX IRQ pending-clear call was not installed")
-    if SAADC_OLD_IRQ_CLEAR in updated:
-        raise RuntimeError(f"{path}: obsolete irq_clear_pending() call remains")
-    if SAADC_IRQ_MARKER not in updated:
-        updated = updated.replace(
-            SAADC_NEW_IRQ_CLEAR,
-            b"/* " + SAADC_IRQ_MARKER + b" */\n\t\t" + SAADC_NEW_IRQ_CLEAR,
-            1,
-        )
-
+    if SAADC_PATCH_MARKER in original:
+        return Change(path, original, original, SAADC_PATCH_MARKER)
+    # Verify the actual pristine Zephyr revision collected in both CI archives.
+    normalized = original.replace(b"\r\n", b"\n")
+    if hashlib.sha256(normalized).hexdigest() != SAADC_UPSTREAM_SHA256:
+        raise RuntimeError(f"{path}: restore the pinned upstream SAADC driver first")
+    _require_once(normalized, SAADC_STOP_ANCHOR, path, "SAADC STOP/disable")
+    replacement = (
+        b"\t\t/* ZMK_SAADC_STOP_CONFIRMED_V3\n"
+        b"\t\t * Clear a stale STOPPED event before STOP; wait for completion.\n"
+        b"\t\t * This is an ISR, so keep the wait bounded and never sleep.\n"
+        b"\t\t * Do not clear unrelated pending interrupts. */\n"
+        b"\t\tnrf_saadc_event_clear(NRF_SAADC, NRF_SAADC_EVENT_STOPPED);\n"
+        b"\t\tnrf_saadc_task_trigger(NRF_SAADC, NRF_SAADC_TASK_STOP);\n"
+        b"\t\tfor (unsigned int attempt = 0; attempt < 100U &&\n"
+        b"\t\t     !nrf_saadc_event_check(NRF_SAADC, NRF_SAADC_EVENT_STOPPED); ++attempt) {\n"
+        b"\t\t\tk_busy_wait(1);\n"
+        b"\t\t}\n"
+        b"\t\tif (!nrf_saadc_event_check(NRF_SAADC, NRF_SAADC_EVENT_STOPPED)) {\n"
+        b"\t\t\tLOG_WRN(\"SAADC STOP timeout; disabling as in upstream driver\");\n"
+        b"\t\t}\n"
+        b"\t\tnrf_saadc_disable(NRF_SAADC);\n"
+        b"\t\tnrf_saadc_event_clear(NRF_SAADC, NRF_SAADC_EVENT_STOPPED);\n"
+        b"\t\tnrf_saadc_event_clear(NRF_SAADC, NRF_SAADC_EVENT_END);"
+    )
+    updated = normalized.replace(SAADC_STOP_ANCHOR, replacement, 1)
+    if b"#include <zephyr/kernel.h>" not in updated:
+        anchor = b"#include <zephyr/irq.h>\n"
+        _require_once(updated, anchor, path, "IRQ include")
+        updated = updated.replace(anchor, anchor + b"#include <zephyr/kernel.h>\n", 1)
     return Change(path, original, updated, SAADC_PATCH_MARKER)
 
 
@@ -262,7 +238,7 @@ def main() -> int:
         print(f"Backup:  {change.path.name}.before_power_patch.bak")
 
     print("All firmware power patches applied successfully.")
-    print("SAADC IRQ clearing uses NRFX_IRQ_PENDING_CLEAR.")
+    print("SAADC waits for STOPPED with a bounded timeout before disable.")
     print("SPIM3 Anomaly 195 workaround runs after every SPIM3 disable.")
     print("WS2812 V5 uses the RGB rail arbiter and a peripheral idle fallback.")
     return 0

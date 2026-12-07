@@ -172,6 +172,13 @@ static struct led_rgb pixels[STRIP_NUM_PIXELS];
 #define EYELASH_RGB_SMOOTH_DIVISOR 4
 static struct led_rgb smoothed_pixels[STRIP_NUM_PIXELS];
 static bool smoothed_pixels_initialized;
+/* CORNE_RGB_BLACK_IDLE_V3: only cache successful normal-renderer frames.
+ * The widget and power transitions invalidate the cache. */
+static struct led_rgb last_normal_frame[STRIP_NUM_PIXELS];
+static bool normal_frame_valid;
+static uint32_t last_normal_generation;
+static int64_t last_normal_frame_ms;
+#define CORNE_RGB_REFRESH_MS 1000
 
 
 /* IMPORTANT: do not add fields here. This exact state layout is stored in settings. */
@@ -194,6 +201,7 @@ BUILD_ASSERT(IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER),
              "Corne RGB rail arbiter requires ZMK_RGB_UNDERGLOW_EXT_POWER");
 #if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER)
 static const struct device *const ext_power = DEVICE_DT_GET(DT_INST(0, zmk_ext_power_generic));
+uint32_t corne_ext_power_generation(const struct device *dev);
 #endif
 
 static struct zmk_led_hsb hsb_scale_min_max(struct zmk_led_hsb hsb) {
@@ -355,6 +363,31 @@ static uint8_t eyelash_smooth_channel(uint8_t current, uint8_t target) {
     return (uint8_t)((int16_t)current + step);
 }
 
+/* Compare only on-wire color channels, not Zephyr's optional scratch byte. */
+static bool eyelash_same_frame(const struct led_rgb *a, const struct led_rgb *b) {
+    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+        if (a[i].r != b[i].r || a[i].g != b[i].g || a[i].b != b[i].b) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool rgb_brightness_is_zero(void) {
+    return CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN == 0 && state.color.b == 0;
+}
+
+static bool rgb_smoothed_is_black(void) {
+    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+        if (smoothed_pixels[i].r || smoothed_pixels[i].g || smoothed_pixels[i].b) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static int rgb_reconcile_locked(void);
+
 static int eyelash_flush_smoothed_frame(void) {
     if (!smoothed_pixels_initialized) {
         for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
@@ -369,7 +402,26 @@ static int eyelash_flush_smoothed_frame(void) {
         smoothed_pixels[i].b = eyelash_smooth_channel(smoothed_pixels[i].b, pixels[i].b);
     }
 
-    return led_strip_update_rgb(led_strip, smoothed_pixels, STRIP_NUM_PIXELS);
+    uint32_t generation = corne_ext_power_generation(ext_power);
+    int64_t now = k_uptime_get();
+    if (normal_frame_valid && generation == last_normal_generation &&
+        now - last_normal_frame_ms < CORNE_RGB_REFRESH_MS &&
+        eyelash_same_frame(smoothed_pixels, last_normal_frame)) {
+        return 0;
+    }
+
+    int rc = led_strip_update_rgb(led_strip, smoothed_pixels, STRIP_NUM_PIXELS);
+    if (rc == 0 && generation == corne_ext_power_generation(ext_power)) {
+        memcpy(last_normal_frame, smoothed_pixels, sizeof(last_normal_frame));
+        /* After a physical power cycle, send at least two frames separated
+         * by the normal tick before suppressing identical frames. */
+        normal_frame_valid = generation == last_normal_generation;
+        last_normal_generation = generation;
+        last_normal_frame_ms = now;
+    } else {
+        normal_frame_valid = false;
+    }
+    return rc;
 }
 
 static uint8_t eyelash_interpolated_random_level(uint32_t seed, uint16_t step,
@@ -1194,6 +1246,14 @@ static void zmk_rgb_underglow_tick(struct k_work *work) {
     if (err < 0) {
         LOG_ERR("Failed to update the RGB strip (%d)", err);
     }
+    /* Keep the original fade to black, then release the rail completely.
+     * A black frame is sent by reconcile if needed, even after SPI error. */
+    if (rgb_brightness_is_zero() && rgb_smoothed_is_black()) {
+        err = rgb_reconcile_locked();
+        if (err != 0) {
+            LOG_WRN("RGB zero-brightness power reconciliation failed: %d", err);
+        }
+    }
     k_mutex_unlock(&rgb_rail_mutex);
 }
 
@@ -1215,10 +1275,13 @@ static int rgb_reconcile_locked(void) {
         return 0;
     }
 
-    const bool need_power = !display_idle && (state.on || overlay_suspended);
-    const bool need_renderer = !display_idle && state.on && !overlay_suspended;
+    const bool fading_to_black = renderer_running && !rgb_smoothed_is_black();
+    const bool need_renderer = !display_idle && state.on && !overlay_suspended &&
+                               (!rgb_brightness_is_zero() || fading_to_black);
+    const bool need_power = !display_idle && (need_renderer || overlay_suspended);
 
     if (!need_renderer && renderer_running) {
+        normal_frame_valid = false;
         renderer_running = false;
         k_timer_stop(&underglow_tick);
     }
@@ -1229,23 +1292,26 @@ static int rgb_reconcile_locked(void) {
     }
 
     if (need_power && !powered) {
+        normal_frame_valid = false;
         int rc = ext_power_enable(ext_power);
         if (rc != 0) {
             return rc;
         }
         k_sleep(K_MSEC(CONFIG_WS2812_WIDGET_EXT_POWER_STARTUP_DELAY_MS));
-    } else if (!need_power && powered) {
-        /* Latch black while the strip is still powered. Never clock a frame
-         * into an intentionally unpowered strip. GPIO OFF is still attempted
-         * even when the SPI write fails. */
+    } else if (!need_power) {
+        /* Cancel the logical request even if PM already lowered the rail.
+         * Never send SPI data to a rail that is physically off. */
+        normal_frame_valid = false;
         memset(pixels, 0, sizeof(pixels));
         memset(smoothed_pixels, 0, sizeof(smoothed_pixels));
         smoothed_pixels_initialized = true;
-        int rc = led_strip_update_rgb(led_strip, smoothed_pixels, STRIP_NUM_PIXELS);
-        if (rc < 0) {
-            LOG_WRN("WS2812 black frame failed: %d", rc);
+        if (powered) {
+            int rc = led_strip_update_rgb(led_strip, smoothed_pixels, STRIP_NUM_PIXELS);
+            if (rc < 0) {
+                LOG_WRN("WS2812 black frame failed: %d", rc);
+            }
         }
-        rc = ext_power_disable(ext_power);
+        int rc = ext_power_disable(ext_power);
         if (rc != 0) {
             return rc;
         }
@@ -1319,7 +1385,7 @@ static int zmk_rgb_underglow_init(void) {
     state.on = zmk_usb_is_powered();
 #endif
 
-    /* Settings (including the upstream EXT_POWER setting) load in main().
+    /* RGB settings load in main(); the raw EXT_POWER state is not saved.
      * The delayed widget init starts the manager afterwards. */
     return 0;
 }
@@ -1375,6 +1441,7 @@ int zmk_rgb_underglow_overlay_suspend(void) {
     }
     k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
     overlay_suspended = true;
+    normal_frame_valid = false;
     int rc = rgb_reconcile_locked();
     if (rc != 0) {
         overlay_suspended = false;
@@ -1394,6 +1461,7 @@ int zmk_rgb_underglow_overlay_resume(void) {
     }
     k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
     overlay_suspended = false;
+    normal_frame_valid = false;
     int rc = rgb_reconcile_locked();
     k_mutex_unlock(&rgb_rail_mutex);
     return rc;
@@ -1463,9 +1531,11 @@ int zmk_rgb_underglow_set_hsb(struct zmk_led_hsb color) {
         return -ENOTSUP;
     }
 
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
     state.color = color;
-
-    return 0;
+    int rc = rgb_reconcile_locked();
+    k_mutex_unlock(&rgb_rail_mutex);
+    return rc;
 }
 struct zmk_led_hsb zmk_rgb_underglow_calc_hue(int direction) {
     struct zmk_led_hsb color = state.color;
@@ -1501,7 +1571,9 @@ int zmk_rgb_underglow_change_hue(int direction) {
     if (!led_strip)
         return -ENODEV;
 
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
     state.color = zmk_rgb_underglow_calc_hue(direction);
+    k_mutex_unlock(&rgb_rail_mutex);
 
     return zmk_rgb_underglow_save_state();
 }
@@ -1510,7 +1582,9 @@ int zmk_rgb_underglow_change_sat(int direction) {
     if (!led_strip)
         return -ENODEV;
 
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
     state.color = zmk_rgb_underglow_calc_sat(direction);
+    k_mutex_unlock(&rgb_rail_mutex);
 
     return zmk_rgb_underglow_save_state();
 }
@@ -1518,9 +1592,12 @@ int zmk_rgb_underglow_change_sat(int direction) {
 int zmk_rgb_underglow_change_brt(int direction) {
     if (!led_strip)
         return -ENODEV;
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
     state.color = zmk_rgb_underglow_calc_brt(direction);
-
-    return zmk_rgb_underglow_save_state();
+    int rc = rgb_reconcile_locked();
+    k_mutex_unlock(&rgb_rail_mutex);
+    int save_rc = zmk_rgb_underglow_save_state();
+    return rc != 0 ? rc : save_rc;
 }
 
 int zmk_rgb_underglow_change_spd(int direction) {

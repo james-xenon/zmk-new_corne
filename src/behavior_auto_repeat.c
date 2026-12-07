@@ -54,6 +54,9 @@ static void auto_repeat_work_handler(struct k_work *work) {
 }
 
 static int behavior_auto_repeat_init(const struct device *dev) {
+    if (IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)) {
+        return 0;
+    }
     struct behavior_auto_repeat_data *data = dev->data;
     data->dev = dev;
     atomic_set(&data->active, 0);
@@ -63,6 +66,9 @@ static int behavior_auto_repeat_init(const struct device *dev) {
 
 static int on_auto_repeat_binding_pressed(struct zmk_behavior_binding *binding,
                                           struct zmk_behavior_binding_event event) {
+    if (IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)) {
+        return ZMK_BEHAVIOR_OPAQUE;
+    }
     const struct device *dev = zmk_behavior_get_binding(binding->behavior_dev);
     if (dev == NULL) {
         return -ENODEV;
@@ -87,6 +93,9 @@ static int on_auto_repeat_binding_pressed(struct zmk_behavior_binding *binding,
 static int on_auto_repeat_binding_released(struct zmk_behavior_binding *binding,
                                            struct zmk_behavior_binding_event event) {
     ARG_UNUSED(event);
+    if (IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)) {
+        return ZMK_BEHAVIOR_OPAQUE;
+    }
 
     const struct device *dev = zmk_behavior_get_binding(binding->behavior_dev);
     if (dev == NULL) {
@@ -101,7 +110,9 @@ static int on_auto_repeat_binding_released(struct zmk_behavior_binding *binding,
 }
 
 static const struct behavior_driver_api behavior_auto_repeat_driver_api = {
-    .locality = BEHAVIOR_LOCALITY_GLOBAL,
+    /* CORNE_AUTO_REPEAT_CENTRAL_V3
+     * Only central repeats. Every configured target is already GLOBAL. */
+    .locality = BEHAVIOR_LOCALITY_CENTRAL,
     .binding_pressed = on_auto_repeat_binding_pressed,
     .binding_released = on_auto_repeat_binding_released,
 #if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)

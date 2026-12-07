@@ -86,7 +86,7 @@ jobs:
             ${{ env.base_dir }}/zephyr/
             ${{ env.base_dir }}/bootloader/
             ${{ env.base_dir }}/zmk/
-          key: ${{ runner.os }}-build-${{ env.cache_name }}-${{ hashFiles('**/west.yml', '**/build.yaml', '**/*.conf', 'patches/rgb_underglow.c', 'patches/patch_qdec_sample_fifo.py', 'patches/patch_zmk_sensor_fifo.py', 'patches/patch_firmware_power.py', 'patches/ws2812_widget.c', 'patches/patch_right_ext_power_pm.py') }}
+          key: ${{ runner.os }}-build-${{ env.cache_name }}-${{ hashFiles('**/west.yml', '**/build.yaml', '**/*.conf', 'patches/rgb_underglow.c', 'patches/patch_qdec_sample_fifo.py', 'patches/patch_zmk_sensor_fifo.py', 'patches/patch_firmware_power.py', 'patches/ws2812_widget.c', 'patches/patch_right_ext_power_pm.py', 'patches/ext_power_generic.c') }}
           restore-keys: |
             ${{ runner.os }}-build-${{ env.cache_name }}-
             ${{ runner.os }}-build-
@@ -203,13 +203,13 @@ jobs:
           python3 "${GITHUB_WORKSPACE}/patches/patch_firmware_power.py" \
             "$saadc_file" "$spim_file" "$widget_file"
 
-          grep -Fq 'ZMK_SAADC_LOW_POWER_STOP_SEQUENCE_V1' "$saadc_file"
+          grep -Fq 'ZMK_SAADC_STOP_CONFIRMED_V3' "$saadc_file"
           grep -Fq 'ZMK_SPIM3_ANOMALY_195_AFTER_EACH_DISABLE_V1' "$spim_file"
           grep -Fq 'ZMK_WS2812_IDLE_EXT_POWER_PATCH_V5' "$widget_file"
           grep -Fq 'acquire_widget_strip_locked' "$widget_file"
           grep -Fq 'release_widget_strip_locked' "$widget_file"
           grep -Fq 'ZMK_CORNE_RGB_RAIL_ARBITER_V5' "${{ env.base_dir }}/zmk/app/src/rgb_underglow.c"
-          echo "SAADC, SPIM3 Anomaly 195 and WS2812 idle-power V5 fixes verified."
+          echo "SAADC STOP V3, SPIM3 Anomaly 195 and WS2812 idle-power V5 fixes verified."
 
       - name: Restore upstream EXT_POWER source (all builds)
         shell: sh -e {0}
@@ -219,16 +219,17 @@ jobs:
           git -C "$zmk_dir" restore --source=HEAD -- app/src/ext_power_generic.c
           git -C "$zmk_dir" diff --exit-code -- app/src/ext_power_generic.c
 
-      - name: Apply right-only EXT_POWER PM and ownership fix V2
-        if: ${{ contains(matrix.shield, 'eyelash_corne_right') }}
+      - name: Apply Corne EXT_POWER V3 to both halves
+        if: ${{ contains(matrix.shield, 'eyelash_corne') }}
         shell: sh -e {0}
         run: |
           set -eu
           zmk_dir="${{ env.base_dir }}/zmk"
           python3 "${GITHUB_WORKSPACE}/patches/patch_right_ext_power_pm.py" "$zmk_dir"
-          grep -Fq 'CORNE_RIGHT_EXT_POWER_PM_V2' "$zmk_dir/app/src/ext_power_generic.c"
-          grep -Fq 'CORNE_RIGHT_RAIL_CANCEL_REQUEST_V2' "$zmk_dir/app/src/rgb_underglow.c"
-          echo "Right-only power fix applied to the actual build sources."
+          cmp "${GITHUB_WORKSPACE}/patches/ext_power_generic.c" "$zmk_dir/app/src/ext_power_generic.c"
+          grep -Fq 'CORNE_EXT_POWER_PM_V3' "$zmk_dir/app/src/ext_power_generic.c"
+          grep -Fq 'CORNE_RGB_BLACK_IDLE_V3' "$zmk_dir/app/src/rgb_underglow.c"
+          echo "Unified EXT_POWER driver installed for this Corne build."
 
       - name: West Zephyr export
         working-directory: ${{ env.base_dir }}
@@ -246,7 +247,7 @@ jobs:
             ${{ env.extra_cmake_args }} \
             ${{ matrix.cmake-args }}
 
-      - name: Verify right-only power fix and left isolation
+      - name: Verify Corne power sources and split role
         if: ${{ success() && contains(matrix.shield, 'eyelash_corne') }}
         shell: sh -e {0}
         env:
@@ -256,23 +257,23 @@ jobs:
           zmk_dir="${{ env.base_dir }}/zmk"
           config_file="${{ env.build_dir }}/zephyr/.config"
           test -f "$config_file"
+          cmp "${GITHUB_WORKSPACE}/patches/ext_power_generic.c" "$zmk_dir/app/src/ext_power_generic.c"
+          cmp "${GITHUB_WORKSPACE}/patches/rgb_underglow.c" "$zmk_dir/app/src/rgb_underglow.c"
+          grep -Fqx 'CONFIG_ZMK_SPLIT=y' "$config_file"
           case "$shield" in
             *eyelash_corne_right*)
               grep -Fqx 'CONFIG_SHIELD_EYELASH_CORNE_RIGHT=y' "$config_file"
-              grep -Fqx 'CONFIG_ZMK_SPLIT=y' "$config_file"
               if grep -Fqx 'CONFIG_ZMK_SPLIT_ROLE_CENTRAL=y' "$config_file"; then
-                echo "ERROR: right power fix must not run in a central build." >&2
+                echo "ERROR: right build is unexpectedly central." >&2
                 exit 1
               fi
-              grep -Fq 'CORNE_RIGHT_EXT_POWER_PM_V2' "$zmk_dir/app/src/ext_power_generic.c"
-              grep -Fq 'CORNE_RIGHT_RAIL_CANCEL_REQUEST_V2' "$zmk_dir/app/src/rgb_underglow.c"
               ;;
             *eyelash_corne_left*)
-              git -C "$zmk_dir" diff --exit-code -- app/src/ext_power_generic.c
-              cmp "${GITHUB_WORKSPACE}/patches/rgb_underglow.c" "$zmk_dir/app/src/rgb_underglow.c"
-              echo "Left EXT_POWER and RGB sources are unchanged."
+              grep -Fqx 'CONFIG_SHIELD_EYELASH_CORNE_LEFT=y' "$config_file"
+              grep -Fqx 'CONFIG_ZMK_SPLIT_ROLE_CENTRAL=y' "$config_file"
               ;;
           esac
+          echo "Unified power source and split role verified."
 
       - name: Verify QDEC per-sample FIFO fix on left
         if: ${{ success() && contains(matrix.shield, 'eyelash_corne_left') }}
@@ -348,183 +349,6 @@ jobs:
         with:
           name: artifact-${{ env.artifact_name }}
           path: ${{ env.build_dir }}/artifacts
-
-      - name: Collect exact build diagnostics (v2)
-        continue-on-error: true
-        if: ${{ success() && contains(matrix.shield, 'eyelash_corne') }}
-        shell: sh -e {0}
-        env:
-          DIAG_BASE: ${{ env.base_dir }}
-          DIAG_BUILD: ${{ env.build_dir }}
-        run: |
-          python3 - <<'PY'
-          import os
-          import subprocess
-          import zipfile
-          from pathlib import Path
-
-          base = Path(os.environ["DIAG_BASE"])
-          build = Path(os.environ["DIAG_BUILD"])
-          workspace = Path(os.environ["GITHUB_WORKSPACE"])
-          paths = {
-              "zephyr": [
-                  "VERSION", "west.yml",
-                  "drivers/spi/spi_nrfx_spim.c",
-                  "drivers/spi/spi_context.h",
-                  "drivers/spi/Kconfig.nrfx",
-                  "drivers/adc/adc_nrfx_saadc.c",
-                  "drivers/adc/adc_context.h",
-                  "drivers/led_strip/ws2812_spi.c",
-                  "drivers/pwm/pwm_nrfx.c",
-                  "drivers/gpio/gpio_nrfx.c",
-                  "drivers/clock_control/clock_control_nrf.c",
-                  "kernel/idle.c",
-                  "subsys/pm/device.c",
-                  "subsys/pm/device_runtime.c",
-                  "modules/hal_nordic/nrfx",
-                  "subsys/bluetooth/host/conn.c",
-                  "subsys/bluetooth/controller/ll_sw/ull_conn.c",
-                  "subsys/bluetooth/controller/ll_sw/ull_peripheral.c",
-                  "subsys/bluetooth/controller/ll_sw/nordic/lll/lll_conn.c",
-                  "subsys/bluetooth/controller/ll_sw/nordic/lll/lll_peripheral.c",
-                  "subsys/bluetooth/controller/ll_sw/nordic/lll/lll_clock.c",
-                  "boards/arm/nice_nano",
-              ],
-              "modules/hal/nordic": [
-                  "nrfx/drivers/src/nrfx_spim.c",
-                  "nrfx/drivers/src/nrfx_spim.c.before_power_patch.bak",
-                  "nrfx/drivers/src/nrfx_saadc.c",
-                  "nrfx/drivers/include/nrfx_spim.h",
-                  "nrfx/drivers/include/nrfx_saadc.h",
-                  "nrfx/hal/nrf_spim.h",
-                  "nrfx/hal/nrf_saadc.h",
-                  "nrfx/haly/nrfy_spim.h",
-                  "nrfx/haly/nrfy_saadc.h",
-                  "nrfx/mdk/nrf52840.h",
-                  "nrfx/mdk/nrf52840_bitfields.h",
-                  "nrfx/mdk/nrf52_erratas.h",
-                  "nrfx/mdk/nrf52840_erratas.h",
-                  "nrfx/templates/nrfx_config_nrf52840.h",
-              ],
-              "zmk": [
-                  "app/west.yml", "app/Kconfig.defaults",
-                  "app/src/ext_power_generic.c",
-                  "app/src/rgb_underglow.c",
-                  "app/src/backlight.c",
-                  "app/src/battery.c",
-                  "app/src/activity.c",
-                  "app/src/pm.c",
-                  "app/src/behavior_queue.c",
-                  "app/src/ble.c",
-                  "app/src/split",
-                  "app/src/display",
-                  "app/module/drivers/kscan",
-                  "app/module/drivers/sensor/battery",
-                  "app/boards/shields/nice_view",
-                  "app/boards/arm/nice_nano",
-              ],
-              "zmk-ws2812-driver": ["src", "Kconfig", "CMakeLists.txt", "include"],
-          }
-          build_paths = [
-              "zephyr/zmk.elf",
-              "zephyr/zmk.map",
-              "zephyr/zephyr.elf",
-              "zephyr/zephyr.map",
-              "zephyr/.config",
-              "zephyr/zephyr.dts",
-              "zephyr/zmk.uf2",
-              "zephyr/include/generated/autoconf.h",
-              "zephyr/include/generated/zephyr/autoconf.h",
-              "zephyr/include/generated/devicetree_generated.h",
-              "zephyr/include/generated/zephyr/devicetree_generated.h",
-              "zephyr/include/generated/nrfx_config.h",
-              "CMakeCache.txt",
-              "compile_commands.json",
-              "build.ninja",
-          ]
-          # The actual firmware basename is selected by Kconfig.
-          # The user's build logs confirm CONFIG_KERNEL_BIN_NAME="zmk".
-          config_path = build / "zephyr/.config"
-          if config_path.is_file():
-              for line in config_path.read_text(errors="replace").splitlines():
-                  if line.startswith("CONFIG_KERNEL_BIN_NAME="):
-                      name = line.split("=", 1)[1].strip('"')
-                      if name and Path(name).name == name:
-                          build_paths.extend([f"zephyr/{name}.elf", f"zephyr/{name}.map"])
-                      break
-          # Include either map/ELF naming convention without failing on
-          # missing optional files or on version-specific file layouts.
-          for pattern in ("*.elf", "*.map"):
-              for p in (build / "zephyr").glob(pattern):
-                  if not p.name.startswith("zephyr_pre"):
-                      build_paths.append(p.relative_to(build).as_posix())
-
-          missing = []
-          recorded = set()
-          revisions = []
-          dest = build / "corne-diagnostics.zip"
-          with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED,
-                               compresslevel=6) as out:
-              def collect(root, relative, prefix):
-                  path = root / relative
-                  if not path.exists():
-                      missing.append(f"{prefix}/{relative}")
-                      return
-                  entries = [path] if path.is_file() else sorted(path.rglob("*"))
-                  for entry in entries:
-                      if not entry.is_file() or entry.is_symlink():
-                          continue
-                      name = prefix + "/" + entry.relative_to(root).as_posix()
-                      if name not in recorded:
-                          out.write(entry, name)
-                          recorded.add(name)
-
-              for module, items in paths.items():
-                  module_dir = base / module
-                  result = subprocess.run(
-                      ["git", "-c", f"safe.directory={module_dir}",
-                       "-C", str(module_dir), "rev-parse", "HEAD"],
-                      capture_output=True, text=True, check=False)
-                  revision = result.stdout.strip() if result.returncode == 0 else "unavailable"
-                  revisions.append(f"{module}: {revision}")
-                  for item in items:
-                      collect(module_dir, item, module)
-              for item in build_paths:
-                  collect(build, item, "build")
-              collect(base / "zephyr", "drivers/adc/adc_nrfx_saadc.c.before_power_patch.bak", "zephyr")
-              for item in ("build.yaml", "config", "boards/shields/eyelash_corne",
-                           "patches", "src", "dts"):
-                  collect(workspace, item, "project")
-              result = subprocess.run(
-                  ["git", "-c", f"safe.directory={workspace}",
-                   "-C", str(workspace), "rev-parse", "HEAD"],
-                  capture_output=True, text=True, check=False)
-              revision = result.stdout.strip() if result.returncode == 0 else "unavailable"
-              revisions.append(f"project: {revision}")
-              out.writestr("diagnostics_report.txt",
-                           "REVISIONS\n" +
-                           "\n".join(revisions) +
-                           "\n\nMISSING OPTIONAL FILES\n" +
-                           "\n".join(missing) +
-                           "\n\nCOLLECTED FILES\n" +
-                           "\n".join(sorted(recorded)) + "\n")
-          with zipfile.ZipFile(dest) as check:
-              assert check.testzip() is None
-          print(f"Collected {len(recorded)} files: {dest.stat().st_size / 1048576:.2f} MiB")
-          if not any(name.endswith(".elf") and name.startswith("build/zephyr/")
-                     for name in recorded):
-              print("::warning::No final ELF collected; see diagnostics_report.txt")
-          PY
-
-      - name: Upload exact build diagnostics
-        continue-on-error: true
-        if: ${{ success() && contains(matrix.shield, 'eyelash_corne') }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: diagnostics-${{ env.artifact_name }}
-          path: ${{ env.build_dir }}/corne-diagnostics.zip
-          if-no-files-found: error
-          retention-days: 7
 
   merge:
     runs-on: ubuntu-latest
