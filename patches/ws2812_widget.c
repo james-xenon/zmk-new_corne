@@ -289,7 +289,6 @@ enum indicator_kind {
 	INDICATOR_KIND_BATTERY_MANUAL,
 	INDICATOR_KIND_BATTERY_CRITICAL,
 	INDICATOR_KIND_CONNECTIVITY,
-	INDICATOR_KIND_SEPARATOR,
 };
 
 struct indicator_request {
@@ -354,10 +353,6 @@ static bool idle_display_off = false;
 static uint32_t idle_timeout_minutes = CONFIG_WS2812_IDLE_TIMEOUT_MINUTES;
 
 K_MSGQ_DEFINE(indicator_msgq, sizeof(struct indicator_request), 12, 4);
-
-#if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING) && IS_ENABLED(CONFIG_WS2812_WIDGET_SHOW_BATTERY) && IS_ENABLED(CONFIG_ZMK_SPLIT) && IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING)
-static uint8_t peripheral_battery_level;
-#endif
 
 /* -------------------------------------------------------------------------
 Pixel helpers
@@ -1088,11 +1083,6 @@ void ws2812_toggle_indication_enabled(void) {
 }
 
 static void execute_indicator_request(const struct indicator_request *request) {
-	if (request->kind == INDICATOR_KIND_SEPARATOR) {
-		k_sleep(K_MSEC(request->hold_ms));
-		return;
-	}
-
 	/* Battery critical warning is local to each half. If this half is powered
 	 * through USB, suppress only this half's warning. Other indicators remain
 	 * unchanged. The check is repeated at execution time so a cable inserted
@@ -1546,39 +1536,6 @@ void ws2812_indicate_battery(void) {
 #endif
 }
 
-void ws2812_indicate_battery_both(void) {
-#if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING) && IS_ENABLED(CONFIG_ZMK_SPLIT) && IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING)
-	uint8_t local_level = zmk_battery_state_of_charge();
-	int retry = 0;
-
-	while (local_level == 0 && retry++ < 10) {
-		k_sleep(K_MSEC(100));
-		local_level = zmk_battery_state_of_charge();
-	}
-
-	enqueue_indicator(make_battery_request(
-			      get_battery_status_color(local_level),
-			      CONFIG_WS2812_WIDGET_BATTERY_BOTH_LEFT_REPEAT,
-			      INDICATOR_KIND_BATTERY_MANUAL),
-			  false);
-
-	struct indicator_request sep = {
-		.kind = INDICATOR_KIND_SEPARATOR,
-		.hold_ms = CONFIG_WS2812_WIDGET_BATTERY_BOTH_SEPARATOR_MS,
-	};
-
-	enqueue_indicator(sep, false);
-
-	enqueue_indicator(make_battery_request(
-			      get_battery_status_color(peripheral_battery_level),
-			      CONFIG_WS2812_WIDGET_BATTERY_BOTH_RIGHT_REPEAT,
-			      INDICATOR_KIND_BATTERY_MANUAL),
-			  false);
-#else
-	ws2812_indicate_battery();
-#endif
-}
-
 static struct k_work_delayable battery_reminder_work;
 
 static void schedule_next_battery_reminder(void) {
@@ -1628,15 +1585,6 @@ static int battery_listener_cb(const zmk_event_t *eh) {
 		return 0;
 	}
 
-#if IS_ENABLED(CONFIG_ZMK_SPLIT) && IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING)
-	{
-		uint8_t local = zmk_battery_state_of_charge();
-		if (ev->state_of_charge != local) {
-			peripheral_battery_level = ev->state_of_charge;
-		}
-	}
-#endif
-
 	if (ev->state_of_charge > 0 &&
 	    ev->state_of_charge <= CONFIG_WS2812_WIDGET_BATTERY_LEVEL_CRITICAL &&
 	    !ws2812_usb_vbus_present()) {
@@ -1655,8 +1603,12 @@ ZMK_SUBSCRIPTION(ws2812_battery_listener, zmk_battery_state_changed);
 #endif
 #else
 void ws2812_indicate_battery(void) {}
-void ws2812_indicate_battery_both(void) {}
 #endif
+
+/* CORNE_V4_LOCAL_BATTERY_ONLY: command 5 is retired. The pinned module
+ * still references this symbol, so retain a no-op for compatibility.
+ * No remote battery cache, separator, or animation is scheduled here. */
+void ws2812_indicate_battery_both(void) {}
 
 /* -------------------------------------------------------------------------
 Connectivity manual indication

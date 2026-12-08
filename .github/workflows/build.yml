@@ -259,10 +259,27 @@ jobs:
           test -f "$config_file"
           cmp "${GITHUB_WORKSPACE}/patches/ext_power_generic.c" "$zmk_dir/app/src/ext_power_generic.c"
           cmp "${GITHUB_WORKSPACE}/patches/rgb_underglow.c" "$zmk_dir/app/src/rgb_underglow.c"
-          grep -Fqx 'CONFIG_ZMK_SPLIT=y' "$config_file"
+          widget_file="${{ env.base_dir }}/zmk-ws2812-driver/src/widget.c"
+          cmp "${GITHUB_WORKSPACE}/patches/ws2812_widget.c" "$widget_file"
+          grep -Fq "CORNE_V4_LOCAL_BATTERY_ONLY" "$widget_file"
+          if grep -Eq "peripheral_battery_level|INDICATOR_KIND_SEPARATOR|CONFIG_WS2812_WIDGET_BATTERY_BOTH_" "$widget_file"; then
+            echo "ERROR: retired sequential battery indication still present." >&2
+            exit 1
+          fi
+          for symbol in ZMK_DISPLAY LVGL ZMK_BACKLIGHT LED_PWM; do
+            if grep -Fqx "CONFIG_${symbol}=y" "$config_file"; then
+              echo "ERROR: unused subsystem ${symbol} is enabled." >&2
+              exit 1
+            fi
+          done
+          for symbol in ZMK_SPLIT WS2812_WIDGET ZMK_RGB_UNDERGLOW ZMK_EXT_POWER ZMK_BATTERY_REPORTING; do
+            grep -Fqx "CONFIG_${symbol}=y" "$config_file"
+          done
           case "$shield" in
             *eyelash_corne_right*)
               grep -Fqx 'CONFIG_SHIELD_EYELASH_CORNE_RIGHT=y' "$config_file"
+              grep -Fqx 'CONFIG_BT_CTLR_TX_PWR_DBM=4' "$config_file"
+              grep -Fqx 'CONFIG_ZMK_SPLIT_BLE_PERIPHERAL_POSITION_QUEUE_SIZE=20' "$config_file"
               if grep -Fqx 'CONFIG_ZMK_SPLIT_ROLE_CENTRAL=y' "$config_file"; then
                 echo "ERROR: right build is unexpectedly central." >&2
                 exit 1
@@ -271,6 +288,12 @@ jobs:
             *eyelash_corne_left*)
               grep -Fqx 'CONFIG_SHIELD_EYELASH_CORNE_LEFT=y' "$config_file"
               grep -Fqx 'CONFIG_ZMK_SPLIT_ROLE_CENTRAL=y' "$config_file"
+              grep -Fqx 'CONFIG_BT_CTLR_TX_PWR_DBM=8' "$config_file"
+              grep -Fqx 'CONFIG_ZMK_SPLIT_BLE_PREF_LATENCY=10' "$config_file"
+              grep -Fqx 'CONFIG_ZMK_SPLIT_BLE_CENTRAL_POSITION_QUEUE_SIZE=20' "$config_file"
+              grep -Fqx 'CONFIG_ZMK_SPLIT_BLE_CENTRAL_SPLIT_RUN_QUEUE_SIZE=16' "$config_file"
+              grep -Fqx 'CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING=y' "$config_file"
+              grep -Fqx 'CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_PROXY=y' "$config_file"
               ;;
           esac
           echo "Unified power source and split role verified."

@@ -11,7 +11,6 @@
         zmk,kscan = &kscan0;
         zmk,battery = &vbatt;
         zmk,underglow = &led_strip;
-        zmk,backlight = &backlight;
         zmk,physical-layout = &default_layout;
     };
 
@@ -70,8 +69,10 @@
         >;
     };
 
+    /* Dedicated PWM backlight is not used on this keyboard. */
     backlight: pwmleds {
         compatible = "pwm-leds";
+        status = "disabled";
         pwm_led_0 {
             pwms = <&pwm0 0 PWM_MSEC(1) PWM_POLARITY_NORMAL>;
         };
@@ -148,7 +149,9 @@
     steps = <48>;
 };
 
+/* No physical nice!view display. Keep this bus disabled. */
 nice_view_spi: &spi0 {
+    status = "disabled";
     compatible = "nordic,nrf-spim";
     pinctrl-0 = <&spi0_default>;
     pinctrl-1 = <&spi0_sleep>;
@@ -157,7 +160,7 @@ nice_view_spi: &spi0 {
 };
 
 &pwm0 {
-    status = "okay";
+    status = "disabled";
     pinctrl-0 = <&pwm0_default>;
     pinctrl-1 = <&pwm0_sleep>;
     pinctrl-names = "default", "sleep";
