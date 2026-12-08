@@ -46,6 +46,8 @@ ON/OFF flashes inside the suppression window.
 #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
 #include <zmk/battery.h>
 #include <zmk/events/battery_state_changed.h>
+/* Local snapshot; -1 means no valid ADC measurement, 0 is genuine empty. */
+int corne_battery_read_percent(void);
 #endif
 #if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW)
 #include <zmk/rgb_underglow.h>
@@ -1480,28 +1482,55 @@ ZMK_SUBSCRIPTION(ws2812_persistent_layer_listener, zmk_layer_state_changed);
 Battery
 ------------------------------------------------------------------------- */
 #if IS_ENABLED(CONFIG_WS2812_WIDGET_SHOW_BATTERY)
-static struct led_rgb get_battery_status_color(uint8_t battery_level) {
-	if (battery_level == 0) {
-		return hex_to_rgb(CONFIG_WS2812_WIDGET_COLOR_OFF);
+/* CORNE_BATTERY_COLOR_HYSTERESIS_V5
+ * Apply all existing boundaries when falling. Require +2 percentage points
+ * beyond a boundary before returning to the higher color. Critical red is
+ * never delayed on the way down; automatic warnings still use the original
+ * percentage threshold. */
+static atomic_t battery_color_band = ATOMIC_INIT(-1);
+static int battery_band_for_percent(int pct, int previous) {
+	int target;
+	if (pct <= CONFIG_WS2812_WIDGET_BATTERY_LEVEL_CRITICAL) {
+		target = 0;
+	} else if (pct <= CONFIG_WS2812_WIDGET_BATTERY_LEVEL_LOW) {
+		target = 1;
+	} else if (pct < CONFIG_WS2812_WIDGET_BATTERY_LEVEL_HIGH) {
+		target = 2;
+	} else if (pct < CONFIG_WS2812_WIDGET_BATTERY_LEVEL_FULL) {
+		target = 3;
+	} else {
+		target = 4;
 	}
-
-	if (battery_level <= CONFIG_WS2812_WIDGET_BATTERY_LEVEL_CRITICAL) {
-		return hex_to_rgb(CONFIG_WS2812_WIDGET_BATTERY_COLOR_CRITICAL);
+	if (previous < 0 || previous >= target) {
+		return target;
 	}
-
-	if (battery_level <= CONFIG_WS2812_WIDGET_BATTERY_LEVEL_LOW) {
-		return hex_to_rgb(CONFIG_WS2812_WIDGET_BATTERY_COLOR_LOW);
+	const int enter[] = {
+		0,
+		CONFIG_WS2812_WIDGET_BATTERY_LEVEL_CRITICAL + 1,
+		CONFIG_WS2812_WIDGET_BATTERY_LEVEL_LOW + 1,
+		CONFIG_WS2812_WIDGET_BATTERY_LEVEL_HIGH,
+		CONFIG_WS2812_WIDGET_BATTERY_LEVEL_FULL,
+	};
+	while (previous < target) {
+		int threshold = enter[previous + 1] + 2;
+		if (pct < MIN(threshold, 100)) {
+			break;
+		}
+		++previous;
 	}
+	return previous;
+}
 
-	if (battery_level >= CONFIG_WS2812_WIDGET_BATTERY_LEVEL_FULL) {
-		return hex_to_rgb(CONFIG_WS2812_WIDGET_BATTERY_COLOR_FULL);
-	}
-
-	if (battery_level >= CONFIG_WS2812_WIDGET_BATTERY_LEVEL_HIGH) {
-		return hex_to_rgb(CONFIG_WS2812_WIDGET_BATTERY_COLOR_HIGH);
-	}
-
-	return hex_to_rgb(CONFIG_WS2812_WIDGET_BATTERY_COLOR_MEDIUM);
+static struct led_rgb get_battery_status_color(int battery_level) {
+	const uint32_t colors[] = {
+		CONFIG_WS2812_WIDGET_BATTERY_COLOR_CRITICAL,
+		CONFIG_WS2812_WIDGET_BATTERY_COLOR_LOW,
+		CONFIG_WS2812_WIDGET_BATTERY_COLOR_MEDIUM,
+		CONFIG_WS2812_WIDGET_BATTERY_COLOR_HIGH,
+		CONFIG_WS2812_WIDGET_BATTERY_COLOR_FULL,
+	};
+	int band = battery_band_for_percent(battery_level, atomic_get(&battery_color_band));
+	return hex_to_rgb(colors[band]);
 }
 
 static struct indicator_request make_battery_request(struct led_rgb color,
@@ -1520,12 +1549,16 @@ static struct indicator_request make_battery_request(struct led_rgb color,
 
 void ws2812_indicate_battery(void) {
 #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
-	uint8_t battery_level = zmk_battery_state_of_charge();
+	int battery_level = corne_battery_read_percent();
 	int retry = 0;
 
-	while (battery_level == 0 && retry++ < 10) {
+	/* Preserve the existing boot-only bounded wait, but never wait at 0%. */
+	while (battery_level < 0 && retry++ < 10) {
 		k_sleep(K_MSEC(100));
-		battery_level = zmk_battery_state_of_charge();
+		battery_level = corne_battery_read_percent();
+	}
+	if (battery_level < 0) {
+		return;
 	}
 
 	enqueue_indicator(make_battery_request(
@@ -1556,8 +1589,8 @@ static void battery_reminder_work_cb(struct k_work *work) {
 	}
 
 	if (indication_allowed(true)) {
-		uint8_t battery_level = zmk_battery_state_of_charge();
-		bool should_show = battery_level > 0;
+		int battery_level = corne_battery_read_percent();
+		bool should_show = battery_level >= 0;
 
 #if IS_ENABLED(CONFIG_WS2812_WIDGET_BATTERY_REMINDER_ONLY_CRITICAL)
 		should_show = should_show &&
@@ -1581,12 +1614,18 @@ static void battery_reminder_work_cb(struct k_work *work) {
 static int battery_listener_cb(const zmk_event_t *eh) {
 	const struct zmk_battery_state_changed *ev = as_zmk_battery_state_changed(eh);
 
-	if (!initialized || ev == NULL) {
+	if (ev == NULL) {
+		return 0;
+	}
+	/* Track the band even before widget initialization. Only this listener
+	 * writes it; manual flashes only read the current state. */
+	atomic_set(&battery_color_band,
+		   battery_band_for_percent(ev->state_of_charge, atomic_get(&battery_color_band)));
+	if (!initialized) {
 		return 0;
 	}
 
-	if (ev->state_of_charge > 0 &&
-	    ev->state_of_charge <= CONFIG_WS2812_WIDGET_BATTERY_LEVEL_CRITICAL &&
+	if (ev->state_of_charge <= CONFIG_WS2812_WIDGET_BATTERY_LEVEL_CRITICAL &&
 	    !ws2812_usb_vbus_present()) {
 		enqueue_indicator(make_battery_request(
 				      hex_to_rgb(CONFIG_WS2812_WIDGET_BATTERY_COLOR_CRITICAL),

@@ -86,7 +86,7 @@ jobs:
             ${{ env.base_dir }}/zephyr/
             ${{ env.base_dir }}/bootloader/
             ${{ env.base_dir }}/zmk/
-          key: ${{ runner.os }}-build-${{ env.cache_name }}-${{ hashFiles('**/west.yml', '**/build.yaml', '**/*.conf', 'patches/rgb_underglow.c', 'patches/patch_qdec_sample_fifo.py', 'patches/patch_zmk_sensor_fifo.py', 'patches/patch_firmware_power.py', 'patches/ws2812_widget.c', 'patches/patch_right_ext_power_pm.py', 'patches/ext_power_generic.c') }}
+          key: ${{ runner.os }}-build-${{ env.cache_name }}-${{ hashFiles('**/west.yml', '**/build.yaml', '**/*.conf', 'patches/rgb_underglow.c', 'patches/patch_qdec_sample_fifo.py', 'patches/patch_zmk_sensor_fifo.py', 'patches/patch_firmware_power.py', 'patches/ws2812_widget.c', 'patches/patch_right_ext_power_pm.py', 'patches/ext_power_generic.c', 'patches/patch_battery_soc.py', 'patches/battery_reporting.c', 'patches/battery-percent/**') }}
           restore-keys: |
             ${{ runner.os }}-build-${{ env.cache_name }}-
             ${{ runner.os }}-build-
@@ -110,7 +110,7 @@ jobs:
           fi
 
           if git -C "$zmk_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-            git -C "$zmk_dir" restore --source=HEAD -- app/src/sensors.c app/src/battery.c app/src/ext_power_generic.c
+            git -C "$zmk_dir" restore --source=HEAD -- app/src/sensors.c app/src/battery.c app/src/ext_power_generic.c app/CMakeLists.txt
           fi
 
       - name: West Init
@@ -231,6 +231,22 @@ jobs:
           grep -Fq 'CORNE_RGB_BLACK_IDLE_V3' "$zmk_dir/app/src/rgb_underglow.c"
           echo "Unified EXT_POWER driver installed for this Corne build."
 
+      - name: Apply Corne battery-percent V7 to both halves
+        if: ${{ contains(matrix.shield, 'eyelash_corne') }}
+        shell: sh -e {0}
+        run: |
+          set -eu
+          zmk_dir="${{ env.base_dir }}/zmk"
+          git -C "$zmk_dir" restore --source=HEAD -- app/src/battery.c app/CMakeLists.txt
+          python3 "${GITHUB_WORKSPACE}/patches/patch_battery_soc.py" "$zmk_dir"
+          cmp "${GITHUB_WORKSPACE}/patches/battery_reporting.c" "$zmk_dir/app/src/battery.c"
+          grep -Fq 'CORNE_BATTERY_PERCENT_V7' "$zmk_dir/app/src/battery.c"
+          grep -Fqx 'target_sources_ifdef(CONFIG_ZMK_BATTERY_REPORTING app PRIVATE src/corne_battery_percent/battery_percent.c)' "$zmk_dir/app/CMakeLists.txt"
+          for file in battery_percent.c battery_percent.h LICENSE; do
+            cmp "${GITHUB_WORKSPACE}/patches/battery-percent/$file" "$zmk_dir/app/src/corne_battery_percent/$file"
+          done
+          echo "Vendored battery-percent V7 installed."
+
       - name: West Zephyr export
         working-directory: ${{ env.base_dir }}
         run: west zephyr-export
@@ -262,6 +278,16 @@ jobs:
           widget_file="${{ env.base_dir }}/zmk-ws2812-driver/src/widget.c"
           cmp "${GITHUB_WORKSPACE}/patches/ws2812_widget.c" "$widget_file"
           grep -Fq "CORNE_V4_LOCAL_BATTERY_ONLY" "$widget_file"
+          grep -Fq "CORNE_BATTERY_COLOR_HYSTERESIS_V5" "$widget_file"
+          cmp "${GITHUB_WORKSPACE}/patches/battery_reporting.c" "$zmk_dir/app/src/battery.c"
+          grep -Fq 'CORNE_BATTERY_PERCENT_V7' "$zmk_dir/app/src/battery.c"
+          grep -Fq 'src/corne_battery_percent/battery_percent.c' "$zmk_dir/app/CMakeLists.txt"
+          for file in battery_percent.c battery_percent.h LICENSE; do
+            cmp "${GITHUB_WORKSPACE}/patches/battery-percent/$file" "$zmk_dir/app/src/corne_battery_percent/$file"
+          done
+          grep -Fqx 'CONFIG_ZMK_BATTERY_NRF_VDDH=y' "$config_file"
+          grep -Fqx 'CONFIG_ZMK_BATTERY_REPORTING_FETCH_MODE_STATE_OF_CHARGE=y' "$config_file"
+          grep -Fqx 'CONFIG_ZMK_BATTERY_REPORT_INTERVAL=60' "$config_file"
           if grep -Eq "peripheral_battery_level|INDICATOR_KIND_SEPARATOR|CONFIG_WS2812_WIDGET_BATTERY_BOTH_" "$widget_file"; then
             echo "ERROR: retired sequential battery indication still present." >&2
             exit 1
