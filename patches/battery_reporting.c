@@ -203,21 +203,52 @@ static bool corne_usb_present(void) {
     return (NRF_POWER->USBREGSTATUS & 0x01U) != 0U;
 }
 
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+bool corne_activity_sleep_transition(void);
+/* CORNE_BATTERY_DRAIN_V9: serialize only ADC access, not BLE notifications. */
+K_MUTEX_DEFINE(corne_battery_adc_mutex);
+#endif
+
+static int corne_battery_fetch_voltage(const struct device *battery, struct sensor_value *voltage) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    int rc = k_mutex_lock(&corne_battery_adc_mutex, K_FOREVER);
+    if (rc != 0) {
+        return rc;
+    }
+    if (corne_activity_sleep_transition() || zmk_activity_get_state() != ZMK_ACTIVITY_ACTIVE) {
+        k_mutex_unlock(&corne_battery_adc_mutex);
+        return -EAGAIN;
+    }
+#else
+    int rc;
+#endif
+    rc = sensor_sample_fetch_chan(battery, SENSOR_CHAN_GAUGE_VOLTAGE);
+    if (rc != 0) {
+        LOG_DBG("Failed to fetch battery values: %d", rc);
+    } else {
+        rc = sensor_channel_get(battery, SENSOR_CHAN_GAUGE_VOLTAGE, voltage);
+        if (rc != 0) {
+            LOG_DBG("Failed to get battery voltage: %d", rc);
+        }
+    }
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    k_mutex_unlock(&corne_battery_adc_mutex);
+#endif
+    return rc;
+}
+
 static int zmk_battery_update(const struct device *battery) {
     struct sensor_value voltage;
     bool usb_before = corne_usb_present();
-    /* VDDH driver supports GAUGE_VOLTAGE and GAUGE_STATE_OF_CHARGE using the
-     * same ADC fetch. Read cached voltage instead of its linear estimate. */
-    int rc = sensor_sample_fetch_chan(battery, SENSOR_CHAN_GAUGE_VOLTAGE);
+    int rc = corne_battery_fetch_voltage(battery, &voltage);
     if (rc != 0) {
-        LOG_DBG("Failed to fetch battery values: %d", rc);
         return rc;
     }
-    rc = sensor_channel_get(battery, SENSOR_CHAN_GAUGE_VOLTAGE, &voltage);
-    if (rc != 0) {
-        LOG_DBG("Failed to get battery voltage: %d", rc);
-        return rc;
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    if (corne_activity_sleep_transition()) {
+        return -EAGAIN;
     }
+#endif
     int32_t mv = voltage.val1 * 1000 + voltage.val2 / 1000;
     bool usb = corne_usb_present();
     if (usb_before != usb) {
@@ -253,6 +284,11 @@ static int zmk_battery_update(const struct device *battery) {
 
 /* CORNE_BATTERY_IDLE_V8: discard work queued just before IDLE/SLEEP. */
 static void zmk_battery_work(struct k_work *work) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    if (corne_activity_sleep_transition()) {
+        return;
+    }
+#endif
     if (zmk_activity_get_state() != ZMK_ACTIVITY_ACTIVE) {
         return;
     }
@@ -266,12 +302,22 @@ static void zmk_battery_work(struct k_work *work) {
 K_WORK_DEFINE(battery_work, zmk_battery_work);
 
 static void zmk_battery_timer(struct k_timer *timer) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    if (zmk_activity_get_state() != ZMK_ACTIVITY_ACTIVE) {
+        return;
+    }
+#endif
     k_work_submit_to_queue(zmk_workqueue_lowprio_work_q(), &battery_work);
 }
 
 K_TIMER_DEFINE(battery_timer, zmk_battery_timer, NULL);
 
 static void zmk_battery_start_reporting() {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    if (corne_activity_sleep_transition()) {
+        return;
+    }
+#endif
     if (device_is_ready(battery)) {
         k_timer_start(&battery_timer, K_NO_WAIT, K_SECONDS(CONFIG_ZMK_BATTERY_REPORT_INTERVAL));
     }
@@ -304,8 +350,22 @@ static int battery_event_listener(const zmk_event_t *eh) {
         case ZMK_ACTIVITY_ACTIVE:
             zmk_battery_start_reporting();
             return 0;
-        case ZMK_ACTIVITY_IDLE:
         case ZMK_ACTIVITY_SLEEP:
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+            k_timer_stop(&battery_timer);
+            (void)k_work_cancel(&battery_work);
+            /* Bound the ADC drain. Never wait for a BLE notification on the
+             * low-priority queue from the system workqueue. */
+            {
+                int rc = k_mutex_lock(&corne_battery_adc_mutex, K_MSEC(250));
+                if (rc == 0) {
+                    k_mutex_unlock(&corne_battery_adc_mutex);
+                }
+                return rc;
+            }
+#endif
+            /* fall through */
+        case ZMK_ACTIVITY_IDLE:
             k_timer_stop(&battery_timer);
             (void)k_work_cancel(&battery_work);
             return 0;

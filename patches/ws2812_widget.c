@@ -43,8 +43,14 @@ ON/OFF flashes inside the suppression window.
 #include <zmk/activity.h>
 #include <zmk/behavior.h>
 #include <zmk/behavior_queue.h>
+#if IS_ENABLED(CONFIG_ZMK_SPLIT) && IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+#include <zmk/split/central.h>
+#endif
 #include <zmk/events/activity_state_changed.h>
 #include <zmk/events/position_state_changed.h>
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+#include <zmk/events/split_peripheral_status_changed.h>
+#endif
 #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
 #include <zmk/battery.h>
 #include <zmk/events/battery_state_changed.h>
@@ -165,6 +171,13 @@ layer 8 -> English numbers persistent, left half cyan only when latched
 #define PERSISTENT_LAYER_LEFT_ENG     NUMB_ENG_NOLIGHT_LAYER
 #define PERSISTENT_LAYER_RIGHT_ENG    SYMB_ENG_LAYER
 #define PERSISTENT_LAYER_COLOR        0x00FFFF
+
+/* CORNE_RIGHT_LAYER_SNAPSHOT_V9: two actual right cyan layer IDs. */
+#define CORNE_RIGHT_LAYER_MASK (BIT(PERSISTENT_LAYER_RIGHT) | BIT(PERSISTENT_LAYER_RIGHT_ENG))
+#define CORNE_SNAPSHOT_TAG 0xC9000000U
+#define CORNE_SNAPSHOT_RGB_VALID BIT(9)
+#define CORNE_SNAPSHOT_RGB_ON BIT(8)
+#define CORNE_SNAPSHOT_SEQUENCE_MASK 0x3FFFU
 
 /*
 Automatic white/red layer-change flashes.
@@ -327,6 +340,10 @@ static bool initialized;
 static bool widget_enabled = IS_ENABLED(CONFIG_WS2812_WIDGET_ENABLED_ON_START);
 static atomic_t activity_active = ATOMIC_INIT(1);
 static int64_t last_activity_ms;
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+bool corne_activity_sleep_transition(void);
+static atomic_t right_display_activity_ms;
+#endif
 static int64_t last_layer_indication_ms;
 
 /* One local widget owner covers both transient and static indications.
@@ -358,6 +375,13 @@ static atomic_t idle_reconcile_pending = ATOMIC_INIT(0);
 static bool display_is_idle(void) { return atomic_get(&idle_display_off) != 0; }
 static void refresh_battery_reminder(void);
 static uint32_t idle_timeout_minutes = CONFIG_WS2812_IDLE_TIMEOUT_MINUTES;
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+static bool right_idle_due(void) {
+    return idle_timer_enabled &&
+           (uint32_t)(k_uptime_get_32() - (uint32_t)atomic_get(&right_display_activity_ms)) >=
+               idle_timeout_minutes * 60000U;
+}
+#endif
 
 K_MSGQ_DEFINE(indicator_msgq, sizeof(struct indicator_request), 12, 4);
 
@@ -389,6 +413,11 @@ static void buffer_range(struct led_rgb color, uint8_t start, uint8_t count) {
 }
 
 static int flush_pixels(void) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    if (corne_activity_sleep_transition()) {
+        return 0;
+    }
+#endif
 	if (!widget_owns_strip || display_is_idle()) {
 		return 0;
 	}
@@ -608,9 +637,18 @@ static int release_widget_strip_locked(void) {
 /* -------------------------------------------------------------------------
 Persistent/static state
 ------------------------------------------------------------------------- */
+static bool persistent_slot_active(const struct persistent_layer_config *slot) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    return slot->configured && slot->layer < 32U &&
+           (atomic_get(&pending_persistent_layers) & BIT(slot->layer)) != 0;
+#else
+    return slot->configured && slot->active;
+#endif
+}
+
 static bool any_persistent_layer_active(void) {
 	for (int i = 0; i < MAX_PERSISTENT_LAYERS; i++) {
-		if (persistent_layers[i].configured && persistent_layers[i].active) {
+		if (persistent_slot_active(&persistent_layers[i])) {
 			return true;
 		}
 	}
@@ -637,7 +675,7 @@ static void redraw_static_lighting_locked(void) {
 	/* Persistent cyan layer color is independently switchable. */
 	if (persistent_layer_cyan_enabled) {
 		for (int i = 0; i < MAX_PERSISTENT_LAYERS; i++) {
-			if (persistent_layers[i].configured && persistent_layers[i].active) {
+			if (persistent_slot_active(&persistent_layers[i])) {
 				buffer_range(persistent_layers[i].color,
 					     persistent_layers[i].start_pixel,
 					     persistent_layers[i].num_pixels);
@@ -657,6 +695,11 @@ static void redraw_static_lighting_locked(void) {
 }
 
 static int sync_static_lighting_locked(void) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    if (corne_activity_sleep_transition()) {
+        return 0;
+    }
+#endif
 	if (!initialized || !device_is_ready(led_strip) || display_is_idle()) {
 		return 0;
 	}
@@ -711,7 +754,72 @@ void ws2812_set_persistent_layer_color(uint8_t layer, uint32_t color_hex,
 		MIN((uint16_t)start_pixel + num_pixels, WS2812_NUM_PIXELS) - 1);
 }
 
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+static atomic_t corne_right_last_layer_sequence;
+static atomic_t corne_right_last_rgb_sequence;
+/* Discard delayed snapshots that arrive after a newer one. RGB-only and
+ * layer-only freshness are tracked independently. A reconnect resets both. */
+bool corne_right_accept_snapshot(uint32_t value, bool rgb);
+bool corne_right_accept_snapshot(uint32_t value, bool rgb) {
+    atomic_t *last = rgb ? &corne_right_last_rgb_sequence : &corne_right_last_layer_sequence;
+    uint32_t sequence = (value >> 10) & CORNE_SNAPSHOT_SEQUENCE_MASK;
+    for (;;) {
+        atomic_val_t old = atomic_get(last);
+        if (old != 0) {
+            uint32_t delta = (sequence - ((uint32_t)old & CORNE_SNAPSHOT_SEQUENCE_MASK)) &
+                             CORNE_SNAPSHOT_SEQUENCE_MASK;
+            if (delta == 0 || delta >= 0x2000U) {
+                return false;
+            }
+        }
+        if (atomic_cas(last, old, (atomic_val_t)(sequence | BIT(14)))) {
+            return true;
+        }
+    }
+}
+
+static void corne_right_static_work_handler(struct k_work *work) {
+    ARG_UNUSED(work);
+    ws2812_request_static_sync(true);
+}
+K_WORK_DEFINE(corne_right_static_work, corne_right_static_work_handler);
+
+void corne_right_apply_layer_snapshot(uint32_t mask);
+void corne_right_apply_layer_snapshot(uint32_t mask) {
+    mask &= CORNE_RIGHT_LAYER_MASK;
+    if ((uint32_t)atomic_set(&pending_persistent_layers, mask) != mask) {
+        /* Do not wait for SPI or a flash in the Bluetooth receive thread. */
+        k_work_submit(&corne_right_static_work);
+    }
+}
+
+static int corne_right_connection_listener(const zmk_event_t *eh) {
+    const struct zmk_split_peripheral_status_changed *ev =
+        as_zmk_split_peripheral_status_changed(eh);
+    if (ev && !ev->connected) {
+        /* Central owns the layer state. An orphaned cyan layer is not valid. */
+        atomic_set(&corne_right_last_layer_sequence, 0);
+        atomic_set(&corne_right_last_rgb_sequence, 0);
+        corne_right_apply_layer_snapshot(0);
+    }
+    return ZMK_EV_EVENT_BUBBLE;
+}
+ZMK_LISTENER(corne_right_connection, corne_right_connection_listener);
+ZMK_SUBSCRIPTION(corne_right_connection, zmk_split_peripheral_status_changed);
+#endif
+
 void ws2812_set_persistent_layer_active(uint8_t layer, bool active) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    if (layer < 32U && (CORNE_RIGHT_LAYER_MASK & BIT(layer))) {
+        /* Legacy per-layer command remains supported. */
+        atomic_val_t old = active ? atomic_or(&pending_persistent_layers, BIT(layer)) :
+                                    atomic_and(&pending_persistent_layers, ~BIT(layer));
+        if (((old & BIT(layer)) != 0) != active) {
+            k_work_submit(&corne_right_static_work);
+        }
+    }
+    return;
+#endif
 	/* A GLOBAL layer update can arrive before local slots are configured. */
 	if (layer < 32U) {
 		if (active) {
@@ -898,6 +1006,11 @@ static bool indication_allowed(bool periodic) {
  * The normal path still has a lock-free fast check on ordinary key presses.
  * A failed OFF is retried using idle_work; no periodic power polling is added. */
 static int ws2812_set_idle_display_local(bool off) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    if (!off && corne_activity_sleep_transition()) {
+        return -EBUSY;
+    }
+#endif
 	if (!off && zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP) {
 		return -EBUSY;
 	}
@@ -912,6 +1025,16 @@ static int ws2812_set_idle_display_local(bool off) {
 
 	int rc = 0;
 	ws2812_lock_interrupting();
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    /* An old central OFF or an expiring local job must not blank after a
+     * fresh physical key press. Actual system sleep is always authoritative. */
+    if ((!off && corne_activity_sleep_transition()) ||
+        (off && !display_is_idle() && !corne_activity_sleep_transition() &&
+         zmk_activity_get_state() != ZMK_ACTIVITY_SLEEP && !right_idle_due())) {
+        ws2812_lighting_unlock();
+        return -EAGAIN;
+    }
+#endif
 	/* Recheck after waiting for the animation / LED strip. */
 	if (!off && zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP) {
 		ws2812_lighting_unlock();
@@ -920,6 +1043,9 @@ static int ws2812_set_idle_display_local(bool off) {
 	if (off != display_is_idle() || atomic_get(&idle_reconcile_pending)) {
 		atomic_set(&idle_display_off, off);
 		if (off) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+            k_msgq_purge(&indicator_msgq);
+#endif
 			rc = zmk_rgb_underglow_widget_set_idle(true);
 			if (widget_owns_strip) {
 				/* Releasing the owner reconciles OFF again. Use its result. */
@@ -967,12 +1093,75 @@ the central half.  The peripheral already sees its own key presses locally,
 so only central-originated activity needs to be mirrored. */
 #define WS2812_ACTIVITY_SYNC_INTERVAL_MS 10000U
 static int64_t last_activity_sync_ms;
+static atomic_t corne_snapshot_sequence;
+
+static uint32_t corne_right_snapshot_param(bool include_rgb) {
+    uint32_t sequence = (uint32_t)atomic_inc(&corne_snapshot_sequence) & CORNE_SNAPSHOT_SEQUENCE_MASK;
+    uint32_t value = CORNE_SNAPSHOT_TAG | (sequence << 10) |
+                     (zmk_keymap_layer_state() & CORNE_RIGHT_LAYER_MASK);
+    bool on;
+    if (include_rgb && zmk_rgb_underglow_get_state(&on) == 0) {
+        value |= CORNE_SNAPSHOT_RGB_VALID | (on ? CORNE_SNAPSHOT_RGB_ON : 0);
+    }
+    return value;
+}
+
+static int corne_queue_layer_snapshot(void) {
+    struct zmk_behavior_binding binding = {
+        .behavior_dev = DEVICE_DT_NAME(DT_NODELABEL(ws2812_async)),
+        .param1 = 2,
+        .param2 = corne_right_snapshot_param(false),
+    };
+    struct zmk_behavior_binding_event event = {.position = 0, .timestamp = k_uptime_get()};
+    return zmk_behavior_queue_add(&event, binding, true, 0);
+}
+
+/* Retry directly to the peripheral, not behind delayed keymap macros. The
+ * immediate layer update still uses the original behavior queue path. */
+static int corne_send_right_snapshot(void) {
+    struct zmk_behavior_binding binding = {
+        .behavior_dev = DEVICE_DT_NAME(DT_NODELABEL(ws2812_async)),
+        .param1 = 2,
+        .param2 = corne_right_snapshot_param(true),
+    };
+    struct zmk_behavior_binding_event event = {.position = 0, .timestamp = k_uptime_get()};
+    return zmk_split_central_invoke_behavior(0, &binding, event, true);
+}
+
+/* Two finite retries with a fresh state snapshot, no periodic wakeup.
+ * Re-arm on layer changes or discovery of the peripheral behavior handle. */
+static atomic_t corne_snapshot_retries;
+static void corne_snapshot_retry_handler(struct k_work *work);
+K_WORK_DELAYABLE_DEFINE(corne_snapshot_retry_work, corne_snapshot_retry_handler);
+static void corne_snapshot_retry_handler(struct k_work *work) {
+    ARG_UNUSED(work);
+    atomic_val_t remaining = atomic_get(&corne_snapshot_retries);
+    if (remaining <= 0 || zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP) {
+        return;
+    }
+    if (!atomic_cas(&corne_snapshot_retries, remaining, remaining - 1)) {
+        return;
+    }
+    int rc = corne_send_right_snapshot();
+    if (rc != 0) {
+        LOG_WRN("Corne right state snapshot send failed: %d", rc);
+    }
+    if (atomic_get(&corne_snapshot_retries) > 0) {
+        k_work_reschedule(&corne_snapshot_retry_work, K_MSEC(750));
+    }
+}
+
+void corne_right_layers_resync(void);
+void corne_right_layers_resync(void) {
+    atomic_set(&corne_snapshot_retries, 2);
+    k_work_reschedule(&corne_snapshot_retry_work, K_MSEC(250));
+}
 
 static void forward_activity_to_all_halves(void) {
 	struct zmk_behavior_binding binding = {
 		.behavior_dev = DEVICE_DT_NAME(DT_NODELABEL(ws2812_async)),
 		.param1 = 0,
-		.param2 = 0,
+		.param2 = corne_right_snapshot_param(false),
 	};
 
 	struct zmk_behavior_binding_event event = {
@@ -1015,6 +1204,9 @@ void ws2812_note_activity(void) {
 	}
 	atomic_set(&activity_active, 1);
 	last_activity_ms = k_uptime_get();
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    atomic_set(&right_display_activity_ms, (atomic_val_t)k_uptime_get_32());
+#endif
 
 	/* Always wake the local half immediately. On split central, the key/activity
 	 * listeners below mirror this wake to the peripheral when required. */
@@ -1032,7 +1224,11 @@ static void idle_work_handler(struct k_work *work) {
 		return;
 	}
 	int64_t timeout_ms = (int64_t)idle_timeout_minutes * 60LL * 1000LL;
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    int64_t elapsed_ms = (uint32_t)(k_uptime_get_32() - (uint32_t)atomic_get(&right_display_activity_ms));
+#else
 	int64_t elapsed_ms = k_uptime_get() - last_activity_ms;
+#endif
 
 	if (atomic_get(&idle_reconcile_pending) &&
 	    (!idle_timer_enabled || elapsed_ms < timeout_ms)) {
@@ -1471,22 +1667,13 @@ static bool layer_needs_peripheral_sync(uint8_t layer) {
 }
 
 static void forward_persistent_layer(uint8_t layer, bool state) {
-	struct zmk_behavior_binding binding = {
-		.behavior_dev = DEVICE_DT_NAME(DT_NODELABEL(ws2812_lsync)),
-		.param1 = layer,
-		.param2 = state ? 1 : 0,
-	};
-
-	struct zmk_behavior_binding_event event = {
-		.position = 0,
-		.timestamp = k_uptime_get(),
-	};
-
-	/* Old working split-sync mechanism. Do not replace with direct invoke here:
-	 * the behavior queue is the path that kept halves predictable in the old
-	 * widget. */
-	zmk_behavior_queue_add(&event, binding, true, 0);
-	zmk_behavior_queue_add(&event, binding, false, 10);
+    ARG_UNUSED(layer);
+    ARG_UNUSED(state);
+    int rc = corne_queue_layer_snapshot();
+    if (rc != 0) {
+        LOG_WRN("Corne layer snapshot queue failed: %d", rc);
+    }
+    corne_right_layers_resync();
 }
 #endif
 
@@ -1778,16 +1965,22 @@ static int key_activity_listener_cb(const zmk_event_t *eh) {
 	ws2812_note_activity();
 
 #if IS_ENABLED(CONFIG_ZMK_SPLIT) && IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
-	/* Peripheral-originated keys already wake/reset that half locally before
-	 * they are reported to the central.  Mirror only central-originated keys.
-	 * The first key after idle is always mirrored immediately; while typing,
-	 * a 10 s heartbeat is enough to keep the peripheral timer aligned. */
-	if (ev->source == ZMK_POSITION_STATE_CHANGE_SOURCE_LOCAL) {
+	/* Peripheral-originated keys already wake/reset that half locally.
+	 * Central-originated keys carry an activity heartbeat and right layer
+	 * snapshot; peripheral-originated keys need only the state snapshot.
+	 * The existing 10 s cap prevents additional continuous split traffic. */
+	{
 		int64_t now = k_uptime_get();
 		if (was_off || last_activity_sync_ms == 0 ||
 		    now - last_activity_sync_ms >= WS2812_ACTIVITY_SYNC_INTERVAL_MS) {
 			last_activity_sync_ms = now;
-			forward_activity_to_all_halves();
+            if (ev->source == ZMK_POSITION_STATE_CHANGE_SOURCE_LOCAL) {
+                forward_activity_to_all_halves();
+            } else {
+                /* Right key activity is already local. A snapshot alone is
+                 * enough to recover any missed layer message. */
+                (void)corne_queue_layer_snapshot();
+            }
 		}
 	}
 #endif
@@ -1829,10 +2022,22 @@ static int activity_listener_cb(const zmk_event_t *eh) {
 		}
 	} else if (ev->state == ZMK_ACTIVITY_SLEEP) {
 		atomic_set(&activity_active, 0);
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+        k_msgq_purge(&indicator_msgq);
+        ws2812_abort_animation();
+#endif
 		/* Even if the display was blanked earlier, reconcile the GPIO again
 		 * before system PM. This is not an additional timer or sensor read. */
 		atomic_set(&idle_reconcile_pending, 1);
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+        int rc = ws2812_set_idle_display_local(true);
+        if (rc != 0) {
+            return rc;
+        }
+        k_work_cancel_delayable(&idle_work);
+#else
 		ws2812_apply_idle_sync(true);
+#endif
 	} else if (ev->state == ZMK_ACTIVITY_IDLE) {
 		atomic_set(&activity_active, 0);
 	}

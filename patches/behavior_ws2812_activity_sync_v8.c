@@ -10,7 +10,10 @@
 
 /* CORNE_REMOTE_ACTIVITY_V8: only actual existing activity heartbeats. */
 #if IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
-void corne_activity_note_remote(void);
+bool corne_activity_note_remote(void);
+void corne_right_apply_layer_snapshot(uint32_t mask);
+int corne_right_rgb_preference(bool on);
+bool corne_right_accept_snapshot(uint32_t value, bool rgb);
 #endif
 
 
@@ -33,12 +36,28 @@ static int on_keymap_binding_pressed(
      * idle timer.  param1 = 1 is kept as a compatibility path for an explicit
      * local blank request, although the fixed idle design no longer depends on
      * central-to-peripheral OFF delivery. */
+    /* CORNE_REMOTE_ACTIVITY_V9: snapshot-only messages do not create activity. */
+#if IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+    if ((binding->param1 == 0 || binding->param1 == 2) &&
+        (binding->param2 & 0xFF000000U) == 0xC9000000U) {
+        if (corne_right_accept_snapshot(binding->param2, false)) {
+            corne_right_apply_layer_snapshot(binding->param2 & 0x00000084U);
+        }
+        /* A missed RGB_OFF must not leave a stale ON preference. No change
+         * to brightness, hue, effect or saved-settings layout. */
+        if ((binding->param2 & BIT(9)) && corne_right_accept_snapshot(binding->param2, true)) {
+            (void)corne_right_rgb_preference((binding->param2 & BIT(8)) != 0);
+        }
+    }
+#endif
     if (binding->param1 == 0) {
 #if IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
-        corne_activity_note_remote();
+        if (!corne_activity_note_remote()) {
+            return ZMK_BEHAVIOR_OPAQUE;
+        }
 #endif
         ws2812_note_activity();
-    } else {
+    } else if (binding->param1 == 1) {
         ws2812_apply_idle_sync(true);
     }
 

@@ -15,6 +15,10 @@
 #include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/settings/settings.h>
+#include <errno.h>
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+#include <zephyr/pm/device.h>
+#endif
 
 #include <math.h>
 #include <stdlib.h>
@@ -386,6 +390,23 @@ static bool rgb_smoothed_is_black(void) {
     return true;
 }
 
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+/* CORNE_SPIM3_STANDBY_V9. This bus is exclusively used by the 21 WS2812s.
+ * Its pinned driver uninitializes nrfx and applies the sleep pinctrl state.
+ * Resuming restores default pinctrl; the next transfer initializes nrfx.
+ * Call only under rgb_rail_mutex after normal/widget frames have stopped. */
+bool corne_activity_sleep_transition(void);
+static const struct device *const corne_strip_bus = DEVICE_DT_GET(DT_BUS(STRIP_CHOSEN));
+static int corne_strip_bus_pm(enum pm_device_action action) {
+    int rc = pm_device_action_run(corne_strip_bus, action);
+    return rc == -EALREADY ? 0 : rc;
+}
+static bool corne_strip_bus_active(void) {
+    enum pm_device_state pm_state;
+    return pm_device_state_get(corne_strip_bus, &pm_state) == 0 &&
+           pm_state == PM_DEVICE_STATE_ACTIVE;
+}
+#endif
 static int rgb_reconcile_locked(void);
 
 static int eyelash_flush_smoothed_frame(void) {
@@ -1276,9 +1297,14 @@ static int rgb_reconcile_locked(void) {
     }
 
     const bool fading_to_black = renderer_running && !rgb_smoothed_is_black();
-    const bool need_renderer = !display_idle && state.on && !overlay_suspended &&
+    bool allow_display = !display_idle;
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    allow_display = allow_display && zmk_activity_get_state() != ZMK_ACTIVITY_SLEEP &&
+                    !corne_activity_sleep_transition();
+#endif
+    const bool need_renderer = allow_display && state.on && !overlay_suspended &&
                                (!rgb_brightness_is_zero() || fading_to_black);
-    const bool need_power = !display_idle && (need_renderer || overlay_suspended);
+    const bool need_power = allow_display && (need_renderer || overlay_suspended);
 
     if (!need_renderer && renderer_running) {
         normal_frame_valid = false;
@@ -1291,6 +1317,14 @@ static int rgb_reconcile_locked(void) {
         return powered;
     }
 
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    if (need_power) {
+        int rc = corne_strip_bus_pm(PM_DEVICE_ACTION_RESUME);
+        if (rc != 0) {
+            return rc;
+        }
+    }
+#endif
     if (need_power && !powered) {
         normal_frame_valid = false;
         int rc = ext_power_enable(ext_power);
@@ -1305,16 +1339,29 @@ static int rgb_reconcile_locked(void) {
         memset(pixels, 0, sizeof(pixels));
         memset(smoothed_pixels, 0, sizeof(smoothed_pixels));
         smoothed_pixels_initialized = true;
-        if (powered) {
+        if (powered
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+            && corne_strip_bus_active()
+#endif
+        ) {
             int rc = led_strip_update_rgb(led_strip, smoothed_pixels, STRIP_NUM_PIXELS);
             if (rc < 0) {
                 LOG_WRN("WS2812 black frame failed: %d", rc);
             }
         }
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+        int bus_rc = corne_strip_bus_pm(PM_DEVICE_ACTION_SUSPEND);
+#endif
+        /* Always try to remove the rail, even if the SPI suspend failed. */
         int rc = ext_power_disable(ext_power);
         if (rc != 0) {
             return rc;
         }
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+        if (bus_rc != 0) {
+            return bus_rc;
+        }
+#endif
     }
 
     if (need_renderer && !renderer_running) {
@@ -1408,15 +1455,56 @@ int zmk_rgb_underglow_get_state(bool *on_off) {
     return 0;
 }
 
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+/* CORNE_RGB_PREFERENCE_V9: absolute, idempotent preference from the central.
+ * No flash write or animation reset on an unchanged snapshot. */
+int corne_right_rgb_preference(bool on);
+int corne_right_rgb_preference(bool on) {
+    if (!led_strip || corne_activity_sleep_transition()) {
+        return -EBUSY;
+    }
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
+    if (corne_activity_sleep_transition()) {
+        k_mutex_unlock(&rgb_rail_mutex);
+        return -EBUSY;
+    }
+    if (state.on == on) {
+        /* Retry hardware reconciliation without changing preference or flash. */
+        int rc = rgb_reconcile_locked();
+        k_mutex_unlock(&rgb_rail_mutex);
+        return rc;
+    }
+    state.on = on;
+    if (on) {
+        state.animation_step = 0;
+    }
+    int rc = rgb_reconcile_locked();
+    k_mutex_unlock(&rgb_rail_mutex);
+    int save_rc = zmk_rgb_underglow_save_state();
+    return rc != 0 ? rc : save_rc;
+}
+#endif
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_LEFT)
+void corne_right_layers_resync(void);
+#endif
+
 int zmk_rgb_underglow_on(void) {
     if (!led_strip) {
         return -ENODEV;
     }
     k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_LEFT)
+    bool changed = !state.on;
+#endif
     state.on = true;
     state.animation_step = 0;
     int rc = rgb_reconcile_locked();
     k_mutex_unlock(&rgb_rail_mutex);
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_LEFT)
+    if (changed) {
+        corne_right_layers_resync();
+    }
+#endif
     int save_rc = zmk_rgb_underglow_save_state();
     return rc != 0 ? rc : save_rc;
 }
@@ -1429,6 +1517,9 @@ int zmk_rgb_underglow_off(void) {
     state.on = false;
     int rc = rgb_reconcile_locked();
     k_mutex_unlock(&rgb_rail_mutex);
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_LEFT)
+    corne_right_layers_resync();
+#endif
     int save_rc = zmk_rgb_underglow_save_state();
     return rc != 0 ? rc : save_rc;
 }

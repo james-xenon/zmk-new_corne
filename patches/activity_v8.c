@@ -9,6 +9,9 @@
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/poweroff.h>
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+#include <hal/nrf_power.h>
+#endif
 
 #include <zephyr/logging/log.h>
 
@@ -32,7 +35,10 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #endif
 
 bool is_usb_power_present(void) {
-#if IS_ENABLED(CONFIG_USB_DEVICE_STACK)
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    /* The peripheral has no USB stack; use its own physical VBUS. */
+    return (NRF_POWER->USBREGSTATUS & 0x01U) != 0U;
+#elif IS_ENABLED(CONFIG_USB_DEVICE_STACK)
     return zmk_usb_is_powered();
 #else
     return false;
@@ -42,6 +48,20 @@ bool is_usb_power_present(void) {
 /* CORNE_ACTIVITY_SLEEP_V8: no new timer or periodic traffic. */
 static atomic_t activity_state;
 static atomic_t activity_last_uptime;
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+/* CORNE_ACTIVITY_SLEEP_V9: manual sleep is serialized with automatic sleep,
+ * never from the Bluetooth GATT receive callback. */
+static atomic_t right_activity_epoch;
+static atomic_t right_manual_epoch;
+static atomic_t right_manual_pending;
+static atomic_t right_manual_in_progress;
+static atomic_t right_sleep_transition;
+
+bool corne_activity_sleep_transition(void);
+bool corne_activity_sleep_transition(void) {
+    return atomic_get(&right_sleep_transition) != 0;
+}
+#endif
 
 #define MAX_IDLE_MS CONFIG_ZMK_IDLE_TIMEOUT
 
@@ -71,6 +91,9 @@ static uint32_t inactive_ms(void) {
 }
 
 static int note_activity(void) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    atomic_inc(&right_activity_epoch);
+#endif
     atomic_set(&activity_last_uptime, (atomic_val_t)k_uptime_get_32());
     return set_state(ZMK_ACTIVITY_ACTIVE);
 }
@@ -78,19 +101,41 @@ static int note_activity(void) {
 #if IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
 /* Called only by the existing explicit WS2812 activity heartbeat.
  * Battery warnings, RGB frames and BLE connection events never call this. */
-void corne_activity_note_remote(void);
-void corne_activity_note_remote(void) { (void)note_activity(); }
+bool corne_activity_note_remote(void);
+bool corne_activity_note_remote(void) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    /* A delayed central heartbeat is not a local physical wake after &slpsrc. */
+    if (atomic_get(&right_manual_pending) || atomic_get(&right_manual_in_progress)) {
+        return false;
+    }
+#endif
+    (void)note_activity();
+    return true;
+}
 #endif
 
 static int activity_event_listener(const zmk_event_t *eh) { return note_activity(); }
 
 #if IS_ENABLED(CONFIG_ZMK_SLEEP)
-static bool sleep_still_due(void) {
+static bool sleep_still_due(bool manual, atomic_val_t epoch) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    if (manual) {
+        return atomic_get(&right_activity_epoch) == epoch && !is_usb_power_present() &&
+               zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP;
+    }
+#else
+    ARG_UNUSED(manual);
+    ARG_UNUSED(epoch);
+#endif
     return inactive_ms() > MAX_SLEEP_MS && !is_usb_power_present() &&
            zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP;
 }
 
 static void recover_aborted_sleep(void) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    atomic_set(&right_sleep_transition, 0);
+    atomic_set(&right_manual_in_progress, 0);
+#endif
     /* A real ACTIVE event may have arrived while PM was suspending devices.
      * Re-emit ACTIVE after PM resume so a deferred RGB wake can reconcile.
      * Otherwise remain IDLE and let the existing activity timer retry. */
@@ -105,16 +150,29 @@ void activity_work_handler(struct k_work *work) {
     ARG_UNUSED(work);
     uint32_t inactive_time = inactive_ms();
 #if IS_ENABLED(CONFIG_ZMK_SLEEP)
-    if (inactive_time > MAX_SLEEP_MS && !is_usb_power_present()) {
+    bool manual = false;
+    atomic_val_t epoch = 0;
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    if (atomic_get(&right_manual_pending)) {
+        atomic_set(&right_manual_in_progress, 1);
+        atomic_set(&right_manual_pending, 0);
+        epoch = atomic_get(&right_manual_epoch);
+        manual = atomic_get(&right_activity_epoch) == epoch;
+    }
+#endif
+    if ((manual || inactive_time > MAX_SLEEP_MS) && !is_usb_power_present()) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+        atomic_set(&right_sleep_transition, 1);
+#endif
         /* Listeners synchronously stop the RGB and battery work before PM. */
         int rc = set_state(ZMK_ACTIVITY_SLEEP);
-        if (rc < 0 || !sleep_still_due()) {
+        if (rc < 0 || !sleep_still_due(manual, epoch)) {
             recover_aborted_sleep();
             return;
         }
 
         rc = zmk_pm_suspend_devices();
-        if (rc < 0 || !sleep_still_due()) {
+        if (rc < 0 || !sleep_still_due(manual, epoch)) {
             if (rc < 0) {
                 LOG_ERR("Failed to suspend all the devices");
             }
@@ -124,14 +182,36 @@ void activity_work_handler(struct k_work *work) {
         }
 
         sys_poweroff();
-    } else
+        return;
+    } else {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+        atomic_set(&right_manual_in_progress, 0);
+#endif
+    }
 #endif /* IS_ENABLED(CONFIG_ZMK_SLEEP) */
         if (inactive_time > MAX_IDLE_MS && inactive_ms() > MAX_IDLE_MS) {
             set_state(ZMK_ACTIVITY_IDLE);
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+            if (inactive_ms() <= MAX_IDLE_MS) {
+                (void)set_state(ZMK_ACTIVITY_ACTIVE);
+            }
+#endif
         }
 }
 
 K_WORK_DEFINE(activity_work, activity_work_handler);
+
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT) && IS_ENABLED(CONFIG_ZMK_SLEEP)
+void corne_activity_request_sleep(void);
+void corne_activity_request_sleep(void) {
+    if (is_usb_power_present() || corne_activity_sleep_transition()) {
+        return;
+    }
+    atomic_set(&right_manual_epoch, atomic_get(&right_activity_epoch));
+    atomic_set(&right_manual_pending, 1);
+    k_work_submit(&activity_work);
+}
+#endif
 
 void activity_expiry_function(struct k_timer *_timer) { k_work_submit(&activity_work); }
 
