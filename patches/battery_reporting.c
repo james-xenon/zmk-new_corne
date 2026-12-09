@@ -251,7 +251,11 @@ static int zmk_battery_update(const struct device *battery) {
     return 0;
 }
 
+/* CORNE_BATTERY_IDLE_V8: discard work queued just before IDLE/SLEEP. */
 static void zmk_battery_work(struct k_work *work) {
+    if (zmk_activity_get_state() != ZMK_ACTIVITY_ACTIVE) {
+        return;
+    }
     int rc = zmk_battery_update(battery);
 
     if (rc != 0) {
@@ -303,6 +307,7 @@ static int battery_event_listener(const zmk_event_t *eh) {
         case ZMK_ACTIVITY_IDLE:
         case ZMK_ACTIVITY_SLEEP:
             k_timer_stop(&battery_timer);
+            (void)k_work_cancel(&battery_work);
             return 0;
         default:
             break;

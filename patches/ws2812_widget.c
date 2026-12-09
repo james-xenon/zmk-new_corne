@@ -22,10 +22,12 @@ Manual reset flashes:
 It produces the manual flash and suppresses automatic layer
 ON/OFF flashes inside the suppression window.
 */
-/* ZMK_WS2812_IDLE_EXT_POWER_PATCH_V5
+/* CORNE_WS2812_POWER_V8
+ * ZMK_WS2812_IDLE_EXT_POWER_PATCH_V5
  * Corne-specific replacement for pinned widget a8674a9. The RGB36 renderer
  * arbitrates EXT_POWER; no saved historical rail/RGB state is restored.
  */
+#include <errno.h>
 #include <string.h>
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
@@ -323,7 +325,7 @@ static bool persistent_layer_cyan_enabled = true;
 static uint8_t widget_brightness_percent = WS2812_WIDGET_BRIGHTNESS_DEFAULT;
 static bool initialized;
 static bool widget_enabled = IS_ENABLED(CONFIG_WS2812_WIDGET_ENABLED_ON_START);
-static bool activity_active = true;
+static atomic_t activity_active = ATOMIC_INIT(1);
 static int64_t last_activity_ms;
 static int64_t last_layer_indication_ms;
 
@@ -351,7 +353,10 @@ static void idle_work_handler(struct k_work *work);
 K_WORK_DELAYABLE_DEFINE(idle_work, idle_work_handler);
 
 static bool idle_timer_enabled = IS_ENABLED(CONFIG_WS2812_IDLE_TIMER);
-static bool idle_display_off = false;
+static atomic_t idle_display_off = ATOMIC_INIT(0);
+static atomic_t idle_reconcile_pending = ATOMIC_INIT(0);
+static bool display_is_idle(void) { return atomic_get(&idle_display_off) != 0; }
+static void refresh_battery_reminder(void);
 static uint32_t idle_timeout_minutes = CONFIG_WS2812_IDLE_TIMEOUT_MINUTES;
 
 K_MSGQ_DEFINE(indicator_msgq, sizeof(struct indicator_request), 12, 4);
@@ -384,7 +389,7 @@ static void buffer_range(struct led_rgb color, uint8_t start, uint8_t count) {
 }
 
 static int flush_pixels(void) {
-	if (!widget_owns_strip || idle_display_off) {
+	if (!widget_owns_strip || display_is_idle()) {
 		return 0;
 	}
 	/* Keep pixels[] at full logical color and apply brightness only at output.
@@ -408,7 +413,7 @@ static int set_all_pixels(struct led_rgb color) {
 /* Forward declarations used by brightness control. */
 static bool static_lighting_needed(void);
 static void redraw_static_lighting_locked(void);
-static void sync_static_lighting_locked(void);
+static int sync_static_lighting_locked(void);
 
 /* -------------------------------------------------------------------------
 Non-blocking access to the LED strip
@@ -583,15 +588,21 @@ static bool acquire_widget_strip_locked(void) {
 	return true;
 }
 
-static void release_widget_strip_locked(void) {
+static int release_widget_strip_locked(void) {
 	if (!widget_owns_strip) {
-		return;
+		return 0;
 	}
+	/* overlay_resume releases logical ownership even if rail switching fails. */
 	widget_owns_strip = false;
 	int rc = zmk_rgb_underglow_overlay_resume();
 	if (rc != 0) {
+		/* A failed return to the normal owner may leave the rail powered
+		 * even though the animation has ended. Reuse the existing idle work. */
+		atomic_set(&idle_reconcile_pending, 1);
+		k_work_reschedule(&idle_work, K_SECONDS(5));
 		LOG_WRN("WS2812 release failed: %d", rc);
 	}
+	return rc;
 }
 
 /* -------------------------------------------------------------------------
@@ -645,18 +656,21 @@ static void redraw_static_lighting_locked(void) {
 	flush_pixels();
 }
 
-static void sync_static_lighting_locked(void) {
-	if (!initialized || !device_is_ready(led_strip) || idle_display_off) {
-		return;
+static int sync_static_lighting_locked(void) {
+	if (!initialized || !device_is_ready(led_strip) || display_is_idle()) {
+		return 0;
 	}
 
 	if (static_lighting_needed()) {
-		if (acquire_widget_strip_locked()) {
-			redraw_static_lighting_locked();
+		if (!acquire_widget_strip_locked()) {
+			atomic_set(&idle_reconcile_pending, 1);
+			k_work_reschedule(&idle_work, K_SECONDS(5));
+			return -EIO;
 		}
-	} else {
-		release_widget_strip_locked();
+		redraw_static_lighting_locked();
+		return 0;
 	}
+	return release_widget_strip_locked();
 }
 
 void ws2812_set_persistent_layer_color(uint8_t layer, uint32_t color_hex,
@@ -864,62 +878,83 @@ static bool periodic_indication_allowed(void) {
 }
 
 static bool indication_allowed(bool periodic) {
-	if (!initialized || !widget_enabled || !activity_active || idle_display_off) {
+	if (!initialized || !widget_enabled || !atomic_get(&activity_active) || display_is_idle()) {
 		return false;
 	}
 
-	if (periodic && !periodic_indication_allowed()) {
+	if (zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP) {
+		return false;
+	}
+
+	if (periodic && (zmk_activity_get_state() != ZMK_ACTIVITY_ACTIVE ||
+	                 !periodic_indication_allowed())) {
 		return false;
 	}
 
 	return true;
 }
 
-static void ws2812_set_idle_display_local(bool off) {
+/* Desired blanking and confirmed rail reconciliation are distinct.
+ * The normal path still has a lock-free fast check on ordinary key presses.
+ * A failed OFF is retried using idle_work; no periodic power polling is added. */
+static int ws2812_set_idle_display_local(bool off) {
+	if (!off && zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP) {
+		return -EBUSY;
+	}
 	if (!initialized || !device_is_ready(led_strip)) {
-		idle_display_off = off;
-		return;
+		atomic_set(&idle_display_off, off);
+		atomic_set(&idle_reconcile_pending, 1);
+		return -EAGAIN;
+	}
+	if (off == display_is_idle() && !atomic_get(&idle_reconcile_pending)) {
+		return 0;
 	}
 
-	/* Keep the key-press fast path; no power operations on ordinary typing. */
-	if (off == idle_display_off) {
-		return;
-	}
-
+	int rc = 0;
 	ws2812_lock_interrupting();
-	if (off != idle_display_off) {
-		idle_display_off = off;
+	/* Recheck after waiting for the animation / LED strip. */
+	if (!off && zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP) {
+		ws2812_lighting_unlock();
+		return -EBUSY;
+	}
+	if (off != display_is_idle() || atomic_get(&idle_reconcile_pending)) {
+		atomic_set(&idle_display_off, off);
 		if (off) {
-			/* First inhibit both renderers, then release the widget owner.
-			 * The latest RGB setting is retained, even if changed while idle. */
-			(void)zmk_rgb_underglow_widget_set_idle(true);
-			release_widget_strip_locked();
+			rc = zmk_rgb_underglow_widget_set_idle(true);
+			if (widget_owns_strip) {
+				/* Releasing the owner reconciles OFF again. Use its result. */
+				rc = release_widget_strip_locked();
+			}
 		} else {
-			/* Select the static owner before unblanking: avoid waking a
-			 * normal effect just to suspend it again on a cyan/Caps layer. */
 			if (static_lighting_needed()) {
 				(void)acquire_widget_strip_locked();
 			}
-			int rc = zmk_rgb_underglow_widget_set_idle(false);
+			rc = zmk_rgb_underglow_widget_set_idle(false);
 			if (rc == 0) {
-				sync_static_lighting_locked();
+				rc = sync_static_lighting_locked();
 			} else {
-				release_widget_strip_locked();
+				(void)release_widget_strip_locked();
 				LOG_WRN("WS2812 wake failed: %d", rc);
 			}
 		}
+		atomic_set(&idle_reconcile_pending, rc != 0);
+		if (rc != 0) {
+			/* Retry only a real error, never on a healthy sleeping keyboard. */
+			k_work_reschedule(&idle_work, K_SECONDS(5));
+		}
 	}
 	ws2812_lighting_unlock();
+	refresh_battery_reminder();
+	return rc;
 }
 
 void ws2812_apply_idle_sync(bool off) {
-	if (off) {
-		/* The GLOBAL central OFF event is authoritative. Cancel any leftover
-		 * peripheral deadline so it cannot produce a second, independent OFF. */
+	int rc = ws2812_set_idle_display_local(off);
+	if (off && rc == 0 && display_is_idle() &&
+	    !atomic_get(&idle_reconcile_pending)) {
+		/* Keep the peripheral fallback if the actual OFF command failed. */
 		k_work_cancel_delayable(&idle_work);
 	}
-
-	ws2812_set_idle_display_local(off);
 }
 
 #if IS_ENABLED(CONFIG_ZMK_SPLIT) && IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
@@ -974,7 +1009,11 @@ static void forward_idle_off_to_all_halves(void) {
 #endif
 
 void ws2812_note_activity(void) {
-	activity_active = true;
+	/* A queued display-only request cannot undo system sleep. */
+	if (zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP) {
+		return;
+	}
+	atomic_set(&activity_active, 1);
 	last_activity_ms = k_uptime_get();
 
 	/* Always wake the local half immediately. On split central, the key/activity
@@ -986,12 +1025,24 @@ void ws2812_note_activity(void) {
 static void idle_work_handler(struct k_work *work) {
 	ARG_UNUSED(work);
 
+	if (display_is_idle()) {
+		if (atomic_get(&idle_reconcile_pending)) {
+			(void)ws2812_set_idle_display_local(true);
+		}
+		return;
+	}
+	int64_t timeout_ms = (int64_t)idle_timeout_minutes * 60LL * 1000LL;
+	int64_t elapsed_ms = k_uptime_get() - last_activity_ms;
+
+	if (atomic_get(&idle_reconcile_pending) &&
+	    (!idle_timer_enabled || elapsed_ms < timeout_ms)) {
+		if (ws2812_set_idle_display_local(false) != 0) {
+			return;
+		}
+	}
 	if (!idle_timer_enabled) {
 		return;
 	}
-
-	int64_t timeout_ms = (int64_t)idle_timeout_minutes * 60LL * 1000LL;
-	int64_t elapsed_ms = k_uptime_get() - last_activity_ms;
 
 	if (last_activity_ms > 0 && elapsed_ms < timeout_ms) {
 		k_work_reschedule(&idle_work, K_MSEC(timeout_ms - elapsed_ms));
@@ -1023,6 +1074,10 @@ void ws2812_idle_timer_init(void) {
 }
 
 void ws2812_idle_timer_reset(void) {
+	if (atomic_get(&idle_reconcile_pending)) {
+		k_work_reschedule(&idle_work, K_SECONDS(5));
+		return;
+	}
 	if (!idle_timer_enabled) {
 		return;
 	}
@@ -1068,6 +1123,7 @@ bool ws2812_idle_timer_enabled(void) {
 void ws2812_set_indication_enabled(bool enabled) {
 	widget_enabled = enabled;
 	ws2812_note_activity();
+	refresh_battery_reminder();
 
 	if (initialized && device_is_ready(led_strip) && static_lighting_needed()) {
 		/* Caps/persistent status remains authoritative even if temporary
@@ -1569,45 +1625,59 @@ void ws2812_indicate_battery(void) {
 #endif
 }
 
-static struct k_work_delayable battery_reminder_work;
+static void battery_reminder_work_cb(struct k_work *work);
+K_WORK_DELAYABLE_DEFINE(battery_reminder_work, battery_reminder_work_cb);
 
-static void schedule_next_battery_reminder(void) {
-	k_work_reschedule(&battery_reminder_work,
-			  K_MSEC(CONFIG_WS2812_WIDGET_BATTERY_REMINDER_INTERVAL_MS));
+static bool battery_reminder_needed(void) {
+#if IS_ENABLED(CONFIG_WS2812_WIDGET_BATTERY_REMINDER) && IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
+	if (!indication_allowed(true) || ws2812_usb_vbus_present()) {
+		return false;
+	}
+	int battery_level = corne_battery_read_percent();
+	if (battery_level < 0) {
+		return false;
+	}
+#if IS_ENABLED(CONFIG_WS2812_WIDGET_BATTERY_REMINDER_ONLY_CRITICAL)
+	return battery_level <= CONFIG_WS2812_WIDGET_BATTERY_LEVEL_CRITICAL;
+#else
+	return true;
+#endif
+#else
+	return false;
+#endif
+}
+
+static void refresh_battery_reminder(void) {
+	if (battery_reminder_needed()) {
+		/* Do not push the existing deadline back on every event. */
+		k_work_schedule(&battery_reminder_work,
+		                K_MSEC(CONFIG_WS2812_WIDGET_BATTERY_REMINDER_INTERVAL_MS));
+	} else {
+		k_work_cancel_delayable(&battery_reminder_work);
+	}
 }
 
 static void battery_reminder_work_cb(struct k_work *work) {
 	ARG_UNUSED(work);
 
 #if IS_ENABLED(CONFIG_WS2812_WIDGET_BATTERY_REMINDER) && IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
-	int64_t now = k_uptime_get();
-
-	if (last_layer_indication_ms > 0 &&
-	    now - last_layer_indication_ms < CONFIG_WS2812_WIDGET_BATTERY_COOLDOWN_AFTER_LAYER_MS) {
-		schedule_next_battery_reminder();
+	if (!battery_reminder_needed()) {
 		return;
 	}
-
-	if (indication_allowed(true)) {
-		int battery_level = corne_battery_read_percent();
-		bool should_show = battery_level >= 0;
-
-#if IS_ENABLED(CONFIG_WS2812_WIDGET_BATTERY_REMINDER_ONLY_CRITICAL)
-		should_show = should_show &&
-			      battery_level <= CONFIG_WS2812_WIDGET_BATTERY_LEVEL_CRITICAL;
-#endif
-
-		if (should_show) {
-			enqueue_indicator(make_battery_request(
-					      hex_to_rgb(CONFIG_WS2812_WIDGET_BATTERY_REMINDER_COLOR),
-					      CONFIG_WS2812_WIDGET_BATTERY_REMINDER_REPEAT_COUNT,
-					      INDICATOR_KIND_BATTERY_CRITICAL),
-					  true);
-		}
+	int64_t now = k_uptime_get();
+	if (last_layer_indication_ms <= 0 ||
+	    now - last_layer_indication_ms >= CONFIG_WS2812_WIDGET_BATTERY_COOLDOWN_AFTER_LAYER_MS) {
+		enqueue_indicator(make_battery_request(
+		                      hex_to_rgb(CONFIG_WS2812_WIDGET_BATTERY_REMINDER_COLOR),
+		                      CONFIG_WS2812_WIDGET_BATTERY_REMINDER_REPEAT_COUNT,
+		                      INDICATOR_KIND_BATTERY_CRITICAL),
+		                  true);
+	}
+	if (battery_reminder_needed()) {
+		k_work_reschedule(&battery_reminder_work,
+		                  K_MSEC(CONFIG_WS2812_WIDGET_BATTERY_REMINDER_INTERVAL_MS));
 	}
 #endif
-
-	schedule_next_battery_reminder();
 }
 
 #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
@@ -1626,13 +1696,14 @@ static int battery_listener_cb(const zmk_event_t *eh) {
 	}
 
 	if (ev->state_of_charge <= CONFIG_WS2812_WIDGET_BATTERY_LEVEL_CRITICAL &&
-	    !ws2812_usb_vbus_present()) {
+	    !ws2812_usb_vbus_present() && indication_allowed(true)) {
 		enqueue_indicator(make_battery_request(
 				      hex_to_rgb(CONFIG_WS2812_WIDGET_BATTERY_COLOR_CRITICAL),
 				      CONFIG_WS2812_WIDGET_BATTERY_CRITICAL_REPEAT_COUNT,
 				      INDICATOR_KIND_BATTERY_CRITICAL),
-				  false);
+				  true);
 	}
+	refresh_battery_reminder();
 
 	return 0;
 }
@@ -1642,6 +1713,7 @@ ZMK_SUBSCRIPTION(ws2812_battery_listener, zmk_battery_state_changed);
 #endif
 #else
 void ws2812_indicate_battery(void) {}
+static void refresh_battery_reminder(void) {}
 #endif
 
 /* CORNE_V4_LOCAL_BATTERY_ONLY: command 5 is retired. The pinned module
@@ -1700,7 +1772,7 @@ static int key_activity_listener_cb(const zmk_event_t *eh) {
 	}
 
 #if IS_ENABLED(CONFIG_ZMK_SPLIT) && IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
-	bool was_off = idle_display_off;
+	bool was_off = display_is_idle();
 #endif
 
 	ws2812_note_activity();
@@ -1731,16 +1803,16 @@ normal sleep/wake transitions. Each half still owns its local idle timer. */
 static int activity_listener_cb(const zmk_event_t *eh) {
 	const struct zmk_activity_state_changed *ev = as_zmk_activity_state_changed(eh);
 
-	if (ev == NULL) {
+	if (ev == NULL || ev->state != zmk_activity_get_state()) {
 		return ZMK_EV_EVENT_BUBBLE;
 	}
 
 	if (ev->state == ZMK_ACTIVITY_ACTIVE) {
 #if IS_ENABLED(CONFIG_ZMK_SPLIT) && IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
-		bool was_off = idle_display_off;
+		bool was_off = display_is_idle();
 #endif
 
-		activity_active = true;
+		atomic_set(&activity_active, 1);
 		ws2812_note_activity();
 
 #if IS_ENABLED(CONFIG_ZMK_SPLIT) && IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
@@ -1756,9 +1828,15 @@ static int activity_listener_cb(const zmk_event_t *eh) {
 			ws2812_request_static_sync(false);
 		}
 	} else if (ev->state == ZMK_ACTIVITY_SLEEP) {
-		activity_active = false;
-		ws2812_set_idle_display_local(true);
+		atomic_set(&activity_active, 0);
+		/* Even if the display was blanked earlier, reconcile the GPIO again
+		 * before system PM. This is not an additional timer or sensor read. */
+		atomic_set(&idle_reconcile_pending, 1);
+		ws2812_apply_idle_sync(true);
+	} else if (ev->state == ZMK_ACTIVITY_IDLE) {
+		atomic_set(&activity_active, 0);
 	}
+	refresh_battery_reminder();
 
 	return ZMK_EV_EVENT_BUBBLE;
 }
@@ -1776,10 +1854,6 @@ static void indicator_process_thread(void *d0, void *d1, void *d2) {
 
 #if IS_ENABLED(CONFIG_WS2812_WIDGET_SHOW_LAYER_CHANGE) && WS2812_HAS_LAYER_EVENTS
 	k_work_init_delayable(&layer_indicator_work, layer_indicator_work_cb);
-#endif
-
-#if IS_ENABLED(CONFIG_WS2812_WIDGET_SHOW_BATTERY)
-	k_work_init_delayable(&battery_reminder_work, battery_reminder_work_cb);
 #endif
 
 	while (true) {
@@ -1861,10 +1935,11 @@ static void indicator_init_thread(void *d0, void *d1, void *d2) {
 		(void)acquire_widget_strip_locked();
 	}
 	int rc = zmk_rgb_underglow_widget_set_idle(false);
+	atomic_set(&idle_reconcile_pending, rc != 0);
 	if (rc == 0) {
 		sync_static_lighting_locked();
 	} else {
-		release_widget_strip_locked();
+		(void)release_widget_strip_locked();
 		LOG_WRN("WS2812 startup power reconcile failed: %d", rc);
 	}
 
@@ -1886,7 +1961,7 @@ static void indicator_init_thread(void *d0, void *d1, void *d2) {
 #endif
 
 #if IS_ENABLED(CONFIG_WS2812_WIDGET_BATTERY_REMINDER)
-	schedule_next_battery_reminder();
+	refresh_battery_reminder();
 #endif
 #endif
 }

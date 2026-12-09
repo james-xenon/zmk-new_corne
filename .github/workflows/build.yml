@@ -86,7 +86,7 @@ jobs:
             ${{ env.base_dir }}/zephyr/
             ${{ env.base_dir }}/bootloader/
             ${{ env.base_dir }}/zmk/
-          key: ${{ runner.os }}-build-${{ env.cache_name }}-${{ hashFiles('**/west.yml', '**/build.yaml', '**/*.conf', 'patches/rgb_underglow.c', 'patches/patch_qdec_sample_fifo.py', 'patches/patch_zmk_sensor_fifo.py', 'patches/patch_firmware_power.py', 'patches/ws2812_widget.c', 'patches/patch_right_ext_power_pm.py', 'patches/ext_power_generic.c', 'patches/patch_battery_soc.py', 'patches/battery_reporting.c', 'patches/battery-percent/**') }}
+          key: ${{ runner.os }}-build-${{ env.cache_name }}-${{ hashFiles('**/west.yml', '**/build.yaml', '**/*.conf', 'patches/rgb_underglow.c', 'patches/patch_qdec_sample_fifo.py', 'patches/patch_zmk_sensor_fifo.py', 'patches/patch_firmware_power.py', 'patches/ws2812_widget.c', 'patches/patch_right_ext_power_pm.py', 'patches/ext_power_generic.c', 'patches/patch_battery_soc.py', 'patches/battery_reporting.c', 'patches/battery-percent/**', 'patches/patch_activity_sleep_v8.py', 'patches/activity_v8.c', 'patches/behavior_ws2812_activity_sync_v8.c') }}
           restore-keys: |
             ${{ runner.os }}-build-${{ env.cache_name }}-
             ${{ runner.os }}-build-
@@ -110,7 +110,7 @@ jobs:
           fi
 
           if git -C "$zmk_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-            git -C "$zmk_dir" restore --source=HEAD -- app/src/sensors.c app/src/battery.c app/src/ext_power_generic.c app/CMakeLists.txt
+            git -C "$zmk_dir" restore --source=HEAD -- app/src/sensors.c app/src/battery.c app/src/ext_power_generic.c app/src/activity.c app/CMakeLists.txt
           fi
 
       - name: West Init
@@ -206,6 +206,7 @@ jobs:
           grep -Fq 'ZMK_SAADC_STOP_CONFIRMED_V3' "$saadc_file"
           grep -Fq 'ZMK_SPIM3_ANOMALY_195_AFTER_EACH_DISABLE_V1' "$spim_file"
           grep -Fq 'ZMK_WS2812_IDLE_EXT_POWER_PATCH_V5' "$widget_file"
+          grep -Fq 'CORNE_WS2812_POWER_V8' "$widget_file"
           grep -Fq 'acquire_widget_strip_locked' "$widget_file"
           grep -Fq 'release_widget_strip_locked' "$widget_file"
           grep -Fq 'ZMK_CORNE_RGB_RAIL_ARBITER_V5' "${{ env.base_dir }}/zmk/app/src/rgb_underglow.c"
@@ -219,7 +220,7 @@ jobs:
           git -C "$zmk_dir" restore --source=HEAD -- app/src/ext_power_generic.c
           git -C "$zmk_dir" diff --exit-code -- app/src/ext_power_generic.c
 
-      - name: Apply Corne EXT_POWER V3 to both halves
+      - name: Apply Corne EXT_POWER V8 to both halves
         if: ${{ contains(matrix.shield, 'eyelash_corne') }}
         shell: sh -e {0}
         run: |
@@ -227,11 +228,26 @@ jobs:
           zmk_dir="${{ env.base_dir }}/zmk"
           python3 "${GITHUB_WORKSPACE}/patches/patch_right_ext_power_pm.py" "$zmk_dir"
           cmp "${GITHUB_WORKSPACE}/patches/ext_power_generic.c" "$zmk_dir/app/src/ext_power_generic.c"
-          grep -Fq 'CORNE_EXT_POWER_PM_V3' "$zmk_dir/app/src/ext_power_generic.c"
+          grep -Fq 'CORNE_EXT_POWER_PM_V8' "$zmk_dir/app/src/ext_power_generic.c"
           grep -Fq 'CORNE_RGB_BLACK_IDLE_V3' "$zmk_dir/app/src/rgb_underglow.c"
           echo "Unified EXT_POWER driver installed for this Corne build."
 
-      - name: Apply Corne battery-percent V7 to both halves
+      - name: Apply V8 activity and sleep fixes
+        if: ${{ contains(matrix.shield, 'eyelash_corne') }}
+        shell: sh -e {0}
+        run: |
+          set -eu
+          zmk_dir="${{ env.base_dir }}/zmk"
+          widget_module="${{ env.base_dir }}/zmk-ws2812-driver"
+          git -C "$zmk_dir" restore --source=HEAD -- app/src/activity.c
+          git -C "$widget_module" restore --source=HEAD -- src/behaviors/behavior_ws2812_activity_sync.c
+          python3 "${GITHUB_WORKSPACE}/patches/patch_activity_sleep_v8.py" "$zmk_dir" "$widget_module"
+          cmp "${GITHUB_WORKSPACE}/patches/activity_v8.c" "$zmk_dir/app/src/activity.c"
+          cmp "${GITHUB_WORKSPACE}/patches/behavior_ws2812_activity_sync_v8.c" "$widget_module/src/behaviors/behavior_ws2812_activity_sync.c"
+          grep -Fq 'CORNE_ACTIVITY_SLEEP_V8' "$zmk_dir/app/src/activity.c"
+          grep -Fq 'CORNE_REMOTE_ACTIVITY_V8' "$widget_module/src/behaviors/behavior_ws2812_activity_sync.c"
+
+      - name: Apply Corne battery-percent V7 + V8 idle guard to both halves
         if: ${{ contains(matrix.shield, 'eyelash_corne') }}
         shell: sh -e {0}
         run: |
@@ -279,6 +295,10 @@ jobs:
           cmp "${GITHUB_WORKSPACE}/patches/ws2812_widget.c" "$widget_file"
           grep -Fq "CORNE_V4_LOCAL_BATTERY_ONLY" "$widget_file"
           grep -Fq "CORNE_BATTERY_COLOR_HYSTERESIS_V5" "$widget_file"
+          grep -Fq "CORNE_WS2812_POWER_V8" "$widget_file"
+          cmp "${GITHUB_WORKSPACE}/patches/activity_v8.c" "$zmk_dir/app/src/activity.c"
+          cmp "${GITHUB_WORKSPACE}/patches/behavior_ws2812_activity_sync_v8.c" "${{ env.base_dir }}/zmk-ws2812-driver/src/behaviors/behavior_ws2812_activity_sync.c"
+          grep -Fq 'CORNE_BATTERY_IDLE_V8' "$zmk_dir/app/src/battery.c"
           cmp "${GITHUB_WORKSPACE}/patches/battery_reporting.c" "$zmk_dir/app/src/battery.c"
           grep -Fq 'CORNE_BATTERY_PERCENT_V7' "$zmk_dir/app/src/battery.c"
           grep -Fq 'src/corne_battery_percent/battery_percent.c' "$zmk_dir/app/CMakeLists.txt"

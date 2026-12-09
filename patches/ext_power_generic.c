@@ -6,6 +6,7 @@
 
 #define DT_DRV_COMPAT zmk_ext_power_generic
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <zephyr/device.h>
@@ -19,7 +20,7 @@
 #if DT_HAS_COMPAT_STATUS_OKAY(DT_DRV_COMPAT)
 #if !IS_ENABLED(CONFIG_ZMK_SPLIT) || \
     !(IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_LEFT) || IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT))
-#error "CORNE_EXT_POWER_PM_V3 must only be compiled for the Eyelash Corne split"
+#error "CORNE_EXT_POWER_PM_V8 must only be compiled for the Eyelash Corne split"
 #endif
 
 #include <zephyr/logging/log.h>
@@ -31,13 +32,14 @@ struct ext_power_generic_config {
     const uint16_t init_delay_ms;
 };
 
-/* CORNE_EXT_POWER_PM_V3
+/* CORNE_EXT_POWER_PM_V8
  * status: physical GPIO state, requested: most recent successful policy
  * request. Suspend only changes the former; resume restores the latter.
  */
 struct ext_power_generic_data {
     bool status;
     bool requested;
+    bool suspended;
     uint32_t generation;
     struct k_spinlock rail_lock;
 };
@@ -69,7 +71,10 @@ static int corne_rail_apply_locked(const struct device *dev, bool on) {
 static int corne_rail_request(const struct device *dev, bool on) {
     struct ext_power_generic_data *data = dev->data;
     k_spinlock_key_t key = k_spin_lock(&data->rail_lock);
-    int rc = corne_rail_apply_locked(dev, on);
+    /* Reject an ON request during PM suspension. In particular, do not
+     * return success and let the RGB manager start SPI on an unpowered rail.
+     * OFF remains legal and cancels any previously requested ON. */
+    int rc = (on && data->suspended) ? -EBUSY : corne_rail_apply_locked(dev, on);
     if (rc == 0) {
         data->requested = on;
     }
@@ -139,8 +144,11 @@ static int ext_power_generic_pm_action(const struct device *dev, enum pm_device_
      * RGB OFF during suspend must be allowed to cancel an earlier ON.
      * Keep the logical request intact across a temporary PM suspension.
      */
-    bool on = action == PM_DEVICE_ACTION_RESUME && data->requested;
-    int rc = corne_rail_apply_locked(dev, on);
+    bool suspending = action == PM_DEVICE_ACTION_SUSPEND;
+    int rc = corne_rail_apply_locked(dev, !suspending && data->requested);
+    if (rc == 0) {
+        data->suspended = suspending;
+    }
     k_spin_unlock(&data->rail_lock, key);
     return rc;
 }

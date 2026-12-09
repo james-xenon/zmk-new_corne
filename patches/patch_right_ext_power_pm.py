@@ -11,10 +11,10 @@ import stat
 import tempfile
 
 UPSTREAM_SHA256 = "3d0a2ef19e6ba11c296435dae7576a08fece9ae0327c1ac75dba759d88c5b945"
-MARKER = b"CORNE_EXT_POWER_PM_V3"
+MARKER = b"CORNE_EXT_POWER_PM_V8"
 
 def normalized(data):
-    return data.replace(b"\\r\\n", b"\\n")
+    return data.replace(b"\r\n", b"\n")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -25,9 +25,9 @@ def main():
     old = path.read_bytes()
     new = replacement.read_bytes()
     if MARKER not in new:
-        raise RuntimeError("missing V3 marker in the replacement driver")
+        raise RuntimeError("missing V8 marker in the replacement driver")
     if old == new:
-        print("EXT_POWER V3 already installed")
+        print("EXT_POWER V8 already installed")
         return
     if hashlib.sha256(normalized(old)).hexdigest() != UPSTREAM_SHA256:
         raise RuntimeError("unexpected ZMK EXT_POWER source; restore pinned edf5c08")
@@ -41,10 +41,10 @@ def main():
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
-    print("Corne EXT_POWER V3 installed; runtime rail state is not saved to flash")
+    print("Corne EXT_POWER V8 installed; runtime rail state is not saved to flash")
 
 if __name__ == "__main__":
     try:
         main()
     except (OSError, RuntimeError) as exc:
-        raise SystemExit(f"EXT_POWER V3: {exc}")
+        raise SystemExit(f"EXT_POWER V8: {exc}")
