@@ -11,9 +11,11 @@
 /* CORNE_REMOTE_ACTIVITY_V8: only actual existing activity heartbeats. */
 #if IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
 bool corne_activity_note_remote(void);
+bool corne_activity_remote_allowed(void);
 void corne_right_apply_layer_snapshot(uint32_t mask);
 int corne_right_rgb_preference(bool on);
 bool corne_right_accept_snapshot(uint32_t value, bool rgb);
+bool corne_right_rgb_snapshot_is_new(uint32_t value);
 #endif
 
 
@@ -38,6 +40,12 @@ static int on_keymap_binding_pressed(
      * central-to-peripheral OFF delivery. */
     /* CORNE_REMOTE_ACTIVITY_V9: snapshot-only messages do not create activity. */
 #if IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+    /* CORNE_SLEEP_ACTIVITY_GATE_V11: a delayed activity message must not
+     * apply its RGB/layer state while a manual sleep rejects that activity. */
+    if ((binding->param1 == 0 || binding->param1 == 2) &&
+        !corne_activity_remote_allowed()) {
+        return ZMK_BEHAVIOR_OPAQUE;
+    }
     if ((binding->param1 == 0 || binding->param1 == 2) &&
         (binding->param2 & 0xFF000000U) == 0xC9000000U) {
         if (corne_right_accept_snapshot(binding->param2, false)) {
@@ -45,8 +53,11 @@ static int on_keymap_binding_pressed(
         }
         /* A missed RGB_OFF must not leave a stale ON preference. No change
          * to brightness, hue, effect or saved-settings layout. */
-        if ((binding->param2 & BIT(9)) && corne_right_accept_snapshot(binding->param2, true)) {
-            (void)corne_right_rgb_preference((binding->param2 & BIT(8)) != 0);
+        if ((binding->param2 & BIT(9)) && corne_right_rgb_snapshot_is_new(binding->param2)) {
+            int rc = corne_right_rgb_preference((binding->param2 & BIT(8)) != 0);
+            if (rc == 0) {
+                (void)corne_right_accept_snapshot(binding->param2, true);
+            }
         }
     }
 #endif

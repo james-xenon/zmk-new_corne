@@ -757,6 +757,15 @@ void ws2812_set_persistent_layer_color(uint8_t layer, uint32_t color_hex,
 #if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
 static atomic_t corne_right_last_layer_sequence;
 static atomic_t corne_right_last_rgb_sequence;
+/* CORNE_RGB_SNAPSHOT_V10: don't consume an RGB sequence before success. */
+bool corne_right_rgb_snapshot_is_new(uint32_t value);
+bool corne_right_rgb_snapshot_is_new(uint32_t value) {
+    atomic_val_t old = atomic_get(&corne_right_last_rgb_sequence);
+    uint32_t sequence = (value >> 10) & CORNE_SNAPSHOT_SEQUENCE_MASK;
+    uint32_t delta = (sequence - ((uint32_t)old & CORNE_SNAPSHOT_SEQUENCE_MASK)) &
+                     CORNE_SNAPSHOT_SEQUENCE_MASK;
+    return old == 0 || (delta != 0 && delta < 0x2000U);
+}
 /* Discard delayed snapshots that arrive after a newer one. RGB-only and
  * layer-only freshness are tracked independently. A reconnect resets both. */
 bool corne_right_accept_snapshot(uint32_t value, bool rgb);
@@ -1110,7 +1119,7 @@ static int corne_queue_layer_snapshot(void) {
     struct zmk_behavior_binding binding = {
         .behavior_dev = DEVICE_DT_NAME(DT_NODELABEL(ws2812_async)),
         .param1 = 2,
-        .param2 = corne_right_snapshot_param(false),
+        .param2 = corne_right_snapshot_param(true),
     };
     struct zmk_behavior_binding_event event = {.position = 0, .timestamp = k_uptime_get()};
     return zmk_behavior_queue_add(&event, binding, true, 0);
@@ -1161,7 +1170,7 @@ static void forward_activity_to_all_halves(void) {
 	struct zmk_behavior_binding binding = {
 		.behavior_dev = DEVICE_DT_NAME(DT_NODELABEL(ws2812_async)),
 		.param1 = 0,
-		.param2 = corne_right_snapshot_param(false),
+		.param2 = corne_right_snapshot_param(true),
 	};
 
 	struct zmk_behavior_binding_event event = {
@@ -1977,8 +1986,9 @@ static int key_activity_listener_cb(const zmk_event_t *eh) {
             if (ev->source == ZMK_POSITION_STATE_CHANGE_SOURCE_LOCAL) {
                 forward_activity_to_all_halves();
             } else {
-                /* Right key activity is already local. A snapshot alone is
-                 * enough to recover any missed layer message. */
+                /* CORNE_FULL_SNAPSHOT_V11: a right key is already local
+                 * activity. Reconcile both layers and RGB preference without
+                 * extending the peripheral's idle time a second time. */
                 (void)corne_queue_layer_snapshot();
             }
 		}

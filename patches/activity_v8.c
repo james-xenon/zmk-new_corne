@@ -56,6 +56,17 @@ static atomic_t right_manual_epoch;
 static atomic_t right_manual_pending;
 static atomic_t right_manual_in_progress;
 static atomic_t right_sleep_transition;
+/* CORNE_SLEEP_RETRY_V10: only the existing one-second activity work retries.
+ * No additional timer, no forced poweroff after a failed PM operation. */
+#define CORNE_MANUAL_MAX_ATTEMPTS 3U
+static unsigned int right_manual_attempts;
+static int64_t right_auto_retry_after_ms;
+/* CORNE_SLEEP_BACKOFF_V11: time-bounded manual retries, exponential
+ * backoff for a persistent automatic-suspend fault. The stock 1 s work
+ * remains the sole periodic activity source. */
+static int64_t right_manual_retry_after_ms;
+static unsigned int right_auto_failures;
+static atomic_val_t right_backoff_epoch;
 
 bool corne_activity_sleep_transition(void);
 bool corne_activity_sleep_transition(void) {
@@ -101,14 +112,20 @@ static int note_activity(void) {
 #if IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
 /* Called only by the existing explicit WS2812 activity heartbeat.
  * Battery warnings, RGB frames and BLE connection events never call this. */
+bool corne_activity_remote_allowed(void);
+bool corne_activity_remote_allowed(void) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    /* Delayed central messages must not undo an explicit sleep request. */
+    return !atomic_get(&right_manual_pending) && !atomic_get(&right_manual_in_progress);
+#else
+    return true;
+#endif
+}
 bool corne_activity_note_remote(void);
 bool corne_activity_note_remote(void) {
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-    /* A delayed central heartbeat is not a local physical wake after &slpsrc. */
-    if (atomic_get(&right_manual_pending) || atomic_get(&right_manual_in_progress)) {
+    if (!corne_activity_remote_allowed()) {
         return false;
     }
-#endif
     (void)note_activity();
     return true;
 }
@@ -131,10 +148,37 @@ static bool sleep_still_due(bool manual, atomic_val_t epoch) {
            zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP;
 }
 
-static void recover_aborted_sleep(void) {
+static void recover_aborted_sleep(bool manual, atomic_val_t epoch) {
 #if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    /* Keep a manual request alive through a transient listener/PM failure.
+     * The same physical-activity epoch must still be valid. */
+    bool retry = manual && atomic_get(&right_activity_epoch) == epoch &&
+                 !is_usb_power_present() &&
+                 right_manual_attempts < CORNE_MANUAL_MAX_ATTEMPTS;
+    atomic_set(&right_manual_in_progress, retry);
+    if (retry) {
+        right_manual_retry_after_ms = k_uptime_get() + 1000;
+    } else if (!manual) {
+        /* Do not hammer a failing peripheral indefinitely. Keep eventual
+         * recovery possible if the transient condition disappears. */
+        static const uint32_t delay_ms[] = {5000, 15000, 60000, 300000};
+        unsigned int idx = right_auto_failures;
+        if (idx >= sizeof(delay_ms) / sizeof(delay_ms[0])) {
+            idx = sizeof(delay_ms) / sizeof(delay_ms[0]) - 1;
+        }
+        right_auto_retry_after_ms = k_uptime_get() + delay_ms[idx];
+        if (right_auto_failures < sizeof(delay_ms) / sizeof(delay_ms[0])) {
+            right_auto_failures++;
+        }
+    } else {
+        /* A failed manual request must not immediately turn into an
+         * automatic attempt in the same work invocation. */
+        right_auto_retry_after_ms = k_uptime_get() + 5000;
+    }
     atomic_set(&right_sleep_transition, 0);
-    atomic_set(&right_manual_in_progress, 0);
+#else
+    ARG_UNUSED(manual);
+    ARG_UNUSED(epoch);
 #endif
     /* A real ACTIVE event may have arrived while PM was suspending devices.
      * Re-emit ACTIVE after PM resume so a deferred RGB wake can reconcile.
@@ -153,21 +197,45 @@ void activity_work_handler(struct k_work *work) {
     bool manual = false;
     atomic_val_t epoch = 0;
 #if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    atomic_val_t current_epoch = atomic_get(&right_activity_epoch);
+    if (right_backoff_epoch != current_epoch) {
+        right_backoff_epoch = current_epoch;
+        right_auto_failures = 0;
+        right_auto_retry_after_ms = 0;
+    }
     if (atomic_get(&right_manual_pending)) {
+        right_manual_attempts = 0;
+        right_manual_retry_after_ms = 0;
         atomic_set(&right_manual_in_progress, 1);
         atomic_set(&right_manual_pending, 0);
-        epoch = atomic_get(&right_manual_epoch);
-        manual = atomic_get(&right_activity_epoch) == epoch;
     }
+    if (atomic_get(&right_manual_in_progress)) {
+        epoch = atomic_get(&right_manual_epoch);
+        manual = atomic_get(&right_activity_epoch) == epoch &&
+                 !is_usb_power_present();
+        if (!manual) {
+            atomic_set(&right_manual_in_progress, 0);
+        }
+    }
+    if (manual && k_uptime_get() < right_manual_retry_after_ms) {
+        return;
+    }
+    bool automatic_due = inactive_time > MAX_SLEEP_MS &&
+                         k_uptime_get() >= right_auto_retry_after_ms;
+#else
+    bool automatic_due = inactive_time > MAX_SLEEP_MS;
 #endif
-    if ((manual || inactive_time > MAX_SLEEP_MS) && !is_usb_power_present()) {
+    if ((manual || automatic_due) && !is_usb_power_present()) {
 #if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
         atomic_set(&right_sleep_transition, 1);
+        if (manual) {
+            right_manual_attempts++;
+        }
 #endif
         /* Listeners synchronously stop the RGB and battery work before PM. */
         int rc = set_state(ZMK_ACTIVITY_SLEEP);
         if (rc < 0 || !sleep_still_due(manual, epoch)) {
-            recover_aborted_sleep();
+            recover_aborted_sleep(manual, epoch);
             return;
         }
 
@@ -177,7 +245,7 @@ void activity_work_handler(struct k_work *work) {
                 LOG_ERR("Failed to suspend all the devices");
             }
             zmk_pm_resume_devices();
-            recover_aborted_sleep();
+            recover_aborted_sleep(manual, epoch);
             return;
         }
 
@@ -204,7 +272,8 @@ K_WORK_DEFINE(activity_work, activity_work_handler);
 #if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT) && IS_ENABLED(CONFIG_ZMK_SLEEP)
 void corne_activity_request_sleep(void);
 void corne_activity_request_sleep(void) {
-    if (is_usb_power_present() || corne_activity_sleep_transition()) {
+    if (is_usb_power_present() || corne_activity_sleep_transition() ||
+        atomic_get(&right_manual_pending) || atomic_get(&right_manual_in_progress)) {
         return;
     }
     atomic_set(&right_manual_epoch, atomic_get(&right_activity_epoch));

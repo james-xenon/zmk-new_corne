@@ -409,6 +409,53 @@ static bool corne_strip_bus_active(void) {
 #endif
 static int rgb_reconcile_locked(void);
 
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+/* CORNE_RGB_OFF_RETRY_V10: finite, error-only retries. All fields and the
+ * reconciliation itself are serialized by rgb_rail_mutex. */
+/* CORNE_RGB_IDEMPOTENT_V11 */
+static bool corne_rgb_reconcile_dirty = true;
+static bool corne_rgb_snapshot_save_pending;
+static unsigned int corne_off_retry_remaining;
+static bool corne_off_retry_running;
+static void corne_off_retry_handler(struct k_work *work);
+K_WORK_DELAYABLE_DEFINE(corne_off_retry_work, corne_off_retry_handler);
+
+static void corne_off_retry_clear_locked(void) {
+    corne_off_retry_remaining = 0;
+    if (!corne_off_retry_running) {
+        (void)k_work_cancel_delayable(&corne_off_retry_work);
+    }
+}
+
+static void corne_off_retry_failed_locked(void) {
+    if (!corne_off_retry_running && corne_off_retry_remaining == 0 &&
+        !corne_activity_sleep_transition() &&
+        zmk_activity_get_state() != ZMK_ACTIVITY_SLEEP) {
+        corne_off_retry_remaining = 3;
+        (void)k_work_reschedule(&corne_off_retry_work, K_MSEC(250));
+    }
+}
+
+static void corne_off_retry_handler(struct k_work *work) {
+    ARG_UNUSED(work);
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
+    if (corne_off_retry_remaining == 0 || corne_activity_sleep_transition() ||
+        zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP) {
+        corne_off_retry_remaining = 0;
+        k_mutex_unlock(&rgb_rail_mutex);
+        return;
+    }
+    corne_off_retry_remaining--;
+    corne_off_retry_running = true;
+    int rc = rgb_reconcile_locked();
+    corne_off_retry_running = false;
+    if (rc != 0 && corne_off_retry_remaining > 0) {
+        (void)k_work_reschedule(&corne_off_retry_work, K_MSEC(500));
+    }
+    k_mutex_unlock(&rgb_rail_mutex);
+}
+#endif
+
 static int eyelash_flush_smoothed_frame(void) {
     if (!smoothed_pixels_initialized) {
         for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
@@ -1292,6 +1339,9 @@ K_TIMER_DEFINE(underglow_tick, zmk_rgb_underglow_tick_handler, NULL);
  * widget mutually exclusive. Use the existing 20 ms startup setting only
  * when the rail actually changes from OFF to ON. */
 static int rgb_reconcile_locked(void) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    corne_rgb_reconcile_dirty = true;
+#endif
     if (!manager_started) {
         return 0;
     }
@@ -1305,6 +1355,11 @@ static int rgb_reconcile_locked(void) {
     const bool need_renderer = allow_display && state.on && !overlay_suspended &&
                                (!rgb_brightness_is_zero() || fading_to_black);
     const bool need_power = allow_display && (need_renderer || overlay_suspended);
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    if (need_power || corne_activity_sleep_transition()) {
+        corne_off_retry_clear_locked();
+    }
+#endif
 
     if (!need_renderer && renderer_running) {
         normal_frame_valid = false;
@@ -1314,6 +1369,11 @@ static int rgb_reconcile_locked(void) {
 
     int powered = ext_power_get(ext_power);
     if (powered < 0) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+        if (!need_power) {
+            corne_off_retry_failed_locked();
+        }
+#endif
         return powered;
     }
 
@@ -1329,6 +1389,9 @@ static int rgb_reconcile_locked(void) {
         normal_frame_valid = false;
         int rc = ext_power_enable(ext_power);
         if (rc != 0) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+            (void)corne_strip_bus_pm(PM_DEVICE_ACTION_SUSPEND);
+#endif
             return rc;
         }
         k_sleep(K_MSEC(CONFIG_WS2812_WIDGET_EXT_POWER_STARTUP_DELAY_MS));
@@ -1355,12 +1418,17 @@ static int rgb_reconcile_locked(void) {
         /* Always try to remove the rail, even if the SPI suspend failed. */
         int rc = ext_power_disable(ext_power);
         if (rc != 0) {
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+            corne_off_retry_failed_locked();
+#endif
             return rc;
         }
 #if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
         if (bus_rc != 0) {
+            corne_off_retry_failed_locked();
             return bus_rc;
         }
+        corne_off_retry_clear_locked();
 #endif
     }
 
@@ -1368,6 +1436,9 @@ static int rgb_reconcile_locked(void) {
         renderer_running = true;
         k_timer_start(&underglow_tick, K_NO_WAIT, K_MSEC(50));
     }
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+    corne_rgb_reconcile_dirty = false;
+#endif
     return 0;
 }
 #if IS_ENABLED(CONFIG_SETTINGS)
@@ -1468,19 +1539,25 @@ int corne_right_rgb_preference(bool on) {
         k_mutex_unlock(&rgb_rail_mutex);
         return -EBUSY;
     }
-    if (state.on == on) {
-        /* Retry hardware reconciliation without changing preference or flash. */
-        int rc = rgb_reconcile_locked();
-        k_mutex_unlock(&rgb_rail_mutex);
-        return rc;
+    bool changed = state.on != on;
+    if (changed) {
+        state.on = on;
+        if (on) {
+            state.animation_step = 0;
+        }
+        corne_rgb_snapshot_save_pending = true;
     }
-    state.on = on;
-    if (on) {
-        state.animation_step = 0;
+    int rc = (changed || corne_rgb_reconcile_dirty) ? rgb_reconcile_locked() : 0;
+    int save_rc = 0;
+    if (corne_rgb_snapshot_save_pending) {
+        /* Existing debounce only; don't schedule a write for an unchanged
+         * preference unless the preceding scheduling attempt failed. */
+        save_rc = zmk_rgb_underglow_save_state();
+        if (save_rc == 0) {
+            corne_rgb_snapshot_save_pending = false;
+        }
     }
-    int rc = rgb_reconcile_locked();
     k_mutex_unlock(&rgb_rail_mutex);
-    int save_rc = zmk_rgb_underglow_save_state();
     return rc != 0 ? rc : save_rc;
 }
 #endif
