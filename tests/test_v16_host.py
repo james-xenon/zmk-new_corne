@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import re
 import subprocess
 import tempfile
 import sys
@@ -168,89 +169,204 @@ if ZMK_STUDIO_RPC
 
 
 def test_zephyr35_behavior_labels():
+    """Patch and compile the complete audited alias translation unit on host."""
+    import ast
+    import io
     from types import SimpleNamespace
     dya = load("prepare_dya")
-    generator = """def write_idents_and_existence(node):
-    idents = []
-    # Node labels
-    idents.extend(f"N_NODELABEL_{str2ident(label)}" for label in node.labels)
-    for ident in idents:
-        out_dt_define(ident, "DT_" + node.z_path_id)
-"""
-    alias = r"""#define FK_ALIAS_FIRST_LABEL_OR_NULL(node_id) \
-    COND_CODE_0(DT_NUM_NODELABELS(node_id), (NULL), \
-        (GET_ARG_N(1, DT_FOREACH_NODELABEL(node_id, DT_NODELABEL_STRING_ARRAY_ENTRY_INTERNAL))))
-#define FK_ALIAS_TABLE_ENTRY(node_id) \
-    {DEVICE_DT_NAME(node_id), FK_ALIAS_FIRST_LABEL_OR_NULL(node_id)},
-"""
+    fixture = ROOT/"tests/fixtures/v16_3_audit"
+    generator = (fixture/"gen_defines.py").read_bytes()
+    alias = (fixture/"behavior_alias.c").read_bytes()
+    assert dya.digest(generator) == dya.ZEPHYR35_LABEL_GENERATOR_SHA256
+    assert dya.digest(alias) == dya.FAST_ALIAS_SOURCE_SHA256
+
+    def write(path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(data, bytes):
+            path.write_bytes(data)
+        else:
+            path.write_text(data)
+
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         gen = root/"zephyr/scripts/dts/gen_defines.py"
         fast = root/"fast"
         src = fast/"src/behavior_alias.c"
         audit = root/"audit"
-        gen.parent.mkdir(parents=True)
-        src.parent.mkdir(parents=True)
         audit.mkdir()
-        gen.write_text(generator)
-        src.write_text(alias)
+        write(gen, generator)
+        write(src, alias)
+        write(src.with_suffix(".h"), (fixture/"behavior_alias.h").read_bytes())
         result = dya.adapt_behavior_aliases(root, fast, audit)
+        assert result["node_scopes"] == ["/behaviors", "/macros"]
         assert result["generator_before"] != result["generator_after"]
         assert result["alias_before"] != result["alias_after"]
         assert (audit/"zephyr35-fast-keymap-labels.patch").is_file()
-        # Execute the actual changed generator function with EDT-like nodes.
-        definitions = []
-        scope = {"str2ident": str.lower, "escape": lambda s: s,
-                 "out_dt_define": lambda name, value: definitions.append((name, value))}
-        exec(compile(gen.read_text(), str(gen), "exec"), scope)
-        parent = SimpleNamespace(path="/behaviors")
-        for key, labels, par in [
-            ("key_press", ["kp", "key_press"], parent),
-            ("custom", ["MixedCase", "second"], parent),
-            ("unlabelled", [], parent),
-            ("outside", ["elsewhere"], SimpleNamespace(path="/soc")),
+
+        # Execute the actual generator functions from the uploaded Zephyr
+        # file; only the EDT node data and output stream are host fixtures.
+        functions = {"write_idents_and_existence", "str2ident", "quote_str",
+                     "escape", "out_comment", "out_dt_define", "out_define"}
+        parsed = ast.parse(gen.read_text())
+        selected = [node for node in parsed.body
+                    if isinstance(node, ast.FunctionDef) and node.name in functions]
+        assert {node.name for node in selected} == functions
+        stream = io.StringIO()
+        scope = {"header_file": stream, "re": re}
+        exec(compile(ast.Module(body=selected,type_ignores=[]),str(gen),"exec"),scope)
+        def node(group, name, labels):
+            path = "N_S_" + group + "_S_" + name
+            return SimpleNamespace(aliases=[],compats=[],labels=labels,
+                z_path_id=path, parent=SimpleNamespace(path="/"+group))
+        for group,name,labels in [
+            ("behaviors","key_press",["kp","key_press"]),
+            ("behaviors","custom",["MixedCase","second"]),
+            ("behaviors","unlabelled",[]),
+            ("macros","custom_macro",["macroAlias","macroSecond"]),
+            ("macros","unnamed_macro",[]),
+            ("soc","outside",["outside"]),
         ]:
-            scope["write_idents_and_existence"](SimpleNamespace(
-                z_path_id="N_S_behaviors_S_"+key, labels=labels, parent=par))
-        expected = [
-            ("N_S_behaviors_S_key_press_CORNE_DYA_FIRST_LABEL", '"kp"'),
-            ("N_S_behaviors_S_custom_CORNE_DYA_FIRST_LABEL", '"MixedCase"'),
-            ("N_S_behaviors_S_unlabelled_CORNE_DYA_FIRST_LABEL", "NULL"),
-        ]
-        assert [d for d in definitions if d[0].endswith("_CORNE_DYA_FIRST_LABEL")] == expected
-        # Compile the actual replacement macro using generated constants.
-        c = root/"test.c"
-        exe = root/"test"
-        c.write_text(
-            "#include <stddef.h>\n#include <string.h>\n#include <assert.h>\n"
-            "#define DT_CAT(a,b) a ## b\n#define DEVICE_DT_NAME(node) #node\n"
-            + "\n".join("#define DT_"+key+" "+value for key,value in expected)
-            + "\n" + src.read_text()
-            + """\nstatic const struct {const char *name; const char *alias;} rows[] = {
-    FK_ALIAS_TABLE_ENTRY(DT_N_S_behaviors_S_key_press)
-    FK_ALIAS_TABLE_ENTRY(DT_N_S_behaviors_S_custom)
-    FK_ALIAS_TABLE_ENTRY(DT_N_S_behaviors_S_unlabelled)
+            scope["write_idents_and_existence"](node(group,name,labels))
+        generated = stream.getvalue()
+        expected = {
+            "DT_N_S_behaviors_S_key_press_CORNE_DYA_FIRST_LABEL": '"kp"',
+            "DT_N_S_behaviors_S_custom_CORNE_DYA_FIRST_LABEL": '"MixedCase"',
+            "DT_N_S_behaviors_S_unlabelled_CORNE_DYA_FIRST_LABEL": "NULL",
+            "DT_N_S_macros_S_custom_macro_CORNE_DYA_FIRST_LABEL": '"macroAlias"',
+            "DT_N_S_macros_S_unnamed_macro_CORNE_DYA_FIRST_LABEL": "NULL",
+        }
+        labels = {}
+        for line in generated.splitlines():
+            if line.startswith("#define ") and "_CORNE_DYA_FIRST_LABEL " in line:
+                _, name, value = line.split(maxsplit=2)
+                labels[name] = value
+        assert labels == expected, labels
+
+        # Use the exact Zephyr macros where available. The generated child
+        # lists model actual Zephyr expansion; the runtime headers are stubs.
+        header = (fixture/"devicetree.h").read_text()
+        cat = re.search(r"(?m)^#define DT_CAT\(a1, a2\).*$", header).group(0)
+        children = re.search(r"(?m)^#define DT_FOREACH_CHILD_STATUS_OKAY\(node_id, fn\) [\\]\n[^\n]+", header).group(0)
+        inc = root/"include"
+        write(inc/"zephyr/devicetree.h", "#pragma once\n"+cat+"\n"+children+"\n"+r"""
+#define DT_PATH(n) DT_CAT(DT_N_S_,n)
+#define DT_NODE_EXISTS(n) DT_CAT(n,_EXISTS)
+#define DT_N_S_macros_EXISTS HAS_MACROS
+#define DT_N_S_behaviors_FOREACH_CHILD_STATUS_OKAY(fn) \
+    fn(DT_N_S_behaviors_S_key_press) \
+    fn(DT_N_S_behaviors_S_custom) \
+    fn(DT_N_S_behaviors_S_unlabelled)
+#define DT_N_S_macros_FOREACH_CHILD_STATUS_OKAY(fn) \
+    fn(DT_N_S_macros_S_custom_macro) fn(DT_N_S_macros_S_unnamed_macro)
+#define DT_N_S_behaviors_S_key_press_NAME "key_press"
+#define DT_N_S_behaviors_S_custom_NAME "custom"
+#define DT_N_S_behaviors_S_unlabelled_NAME "unlabelled"
+#define DT_N_S_macros_S_custom_macro_NAME "custom_macro"
+#define DT_N_S_macros_S_unnamed_macro_NAME "unnamed_macro"
+"""+generated)
+        write(inc/"zephyr/device.h",r"""
+#pragma once
+struct device { const char *name; };
+#define DEVICE_DT_NAME(node) DT_CAT(node,_NAME)
+""")
+        write(inc/"zephyr/sys/util.h",r"""
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+#define IS_ENABLED(x) (x)
+#define CONFIG_ZMK_BEHAVIOR_METADATA 1
+""")
+        write(inc/"zephyr/sys/crc.h",r"""
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+static inline uint32_t crc32_ieee(const uint8_t *buf, size_t len) {
+    uint32_t crc=~(uint32_t)0;
+    for (size_t n=0;n<len;n++) {
+        crc^=buf[n];
+        for (int bit=0;bit<8;bit++)
+            crc=(crc>>1)^((crc&1)?0xedb88320U:0U);
+    }
+    return ~crc;
+}
+""")
+        write(inc/"drivers/behavior.h",r"""
+#pragma once
+#include <stddef.h>
+#include <zephyr/device.h>
+struct zmk_behavior_ref {
+    const struct device *device;
+    struct { const char *display_name; } metadata;
 };
+extern const struct zmk_behavior_ref refs[];
+extern const size_t ref_count;
+#define STRUCT_SECTION_FOREACH(type,item) \
+    for (const struct type *item=refs;item<refs+ref_count;item++)
+""")
+        write(inc/"zmk/behavior.h","#pragma once\n#include <drivers/behavior.h>\n")
+        main=root/"test.c"
+        write(main,r"""
+#include <assert.h>
+#include <string.h>
+#include <stddef.h>
+#include <drivers/behavior.h>
+#include "behavior_alias.h"
+static const struct device kp={"key_press"}, custom={"custom"},
+    unnamed={"unlabelled"}, macro={"custom_macro"}, blankmacro={"unnamed_macro"},
+    outside={"outside"}, no_name={NULL};
+const struct zmk_behavior_ref refs[]={{&kp,{"Key press"}},{&custom,{NULL}}};
+const size_t ref_count=sizeof(refs)/sizeof(refs[0]);
 int main(void) {
-    assert(strcmp(rows[0].alias,"kp")==0);
-    assert(strcmp(rows[1].alias,"MixedCase")==0);
-    assert(rows[2].alias==NULL);
+    assert(strcmp(fk_behavior_alias(&kp),"kp")==0);
+    assert(strcmp(fk_behavior_alias(&custom),"MixedCase")==0);
+    assert(fk_behavior_alias(&unnamed)==NULL);
+    assert(strcmp(fk_behavior_served_alias(&unnamed),"unlabelled")==0);
+#if HAS_MACROS
+    assert(strcmp(fk_behavior_alias(&macro),"macroAlias")==0);
+#else
+    assert(fk_behavior_alias(&macro)==NULL);
+    assert(strcmp(fk_behavior_served_alias(&macro),"custom_macro")==0);
+#endif
+    assert(fk_behavior_alias(&blankmacro)==NULL);
+    assert(strcmp(fk_behavior_served_alias(&blankmacro),"unnamed_macro")==0);
+    assert(fk_behavior_alias(&outside)==NULL);
+    assert(fk_behavior_alias(NULL)==NULL);
+    assert(fk_behavior_alias(&no_name)==NULL);
+    assert(fk_behavior_served_alias(NULL)==NULL);
+    assert(strcmp(fk_behavior_display_name(&kp),"Key press")==0);
+    assert(strcmp(fk_behavior_display_name(&custom),"custom")==0);
+    assert(strcmp(fk_behavior_display_name(NULL),"")==0);
+    assert(fk_behavior_is_standard(&kp));
+    assert(!fk_behavior_is_standard(&custom));
+    assert(!fk_behavior_is_standard(&no_name));
     return 0;
 }
 """)
-        subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror",str(c),"-o",str(exe)],check=True)
-        subprocess.run([str(exe)],check=True)
-        # Do not silently patch a different generator or unknown macro.
-        try: dya.adapt_behavior_aliases(root, fast, audit)
-        except RuntimeError: pass
-        else: raise AssertionError("Duplicate patch accepted")
-        gen.write_text(generator.replace("idents.extend", "other.extend"))
-        src.write_text(alias)
-        try: dya.adapt_behavior_aliases(root, fast, audit)
-        except RuntimeError: pass
-        else: raise AssertionError("Unexpected generator accepted")
-        assert src.read_text() == alias
-    print("PASS: Zephyr 3.5 label generator, original label order/case, empty label, C compilation, scope and guards")
+        for macros in (0,1):
+            exe=root/f"test-{macros}"
+            subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror",
+                            "-I",str(inc),"-I",str(src.parent),
+                            f"-DHAS_MACROS={macros}",str(src),str(main),"-o",str(exe)],check=True)
+            subprocess.run([str(exe)],check=True)
+
+        # Reject both double installation and unreviewed changes, without
+        # mutating either input file before rejecting.
+        for bad_gen,bad_alias in [
+            (gen.read_bytes(),src.read_bytes()),
+            (generator+b"\n# changed\n",alias),
+            (generator,alias+b"\n/* changed */\n"),
+        ]:
+            gen.write_bytes(bad_gen)
+            src.write_bytes(bad_alias)
+            try:
+                dya.adapt_behavior_aliases(root,fast,audit)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("Unreviewed source accepted")
+            assert gen.read_bytes()==bad_gen and src.read_bytes()==bad_alias
+    print("PASS: audited full alias C source compiled and run with/without /macros; actual Zephyr generator; exact input guards")
 
 def test_profiles():
     stock=yaml.safe_load((ROOT/"config/west.yml").read_text())["manifest"]
