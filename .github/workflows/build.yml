@@ -1,19 +1,7 @@
-name: Build Corne V16.4 (stock / DYA candidate)
+name: Build Corne V17
 
 on:
   workflow_dispatch:
-    inputs:
-      profile:
-        description: "stock = V15-equivalent refactor; dya = experimental Fast Keymap central"
-        type: choice
-        options:
-          - stock
-          - dya
-        default: stock
-      dya_rpc_ref:
-        description: "DYA narrow protocol branch or audited 40-character SHA"
-        type: string
-        default: "v0.3+custom-studio-protocol"
   push:
     paths-ignore:
       - "keymap-drawer/**"
@@ -33,26 +21,19 @@ jobs:
         run: |
           set -eu
           python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2'
-          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py; do
+          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py; do
             python3 "$test"
           done
 
       - name: Fetch Build Matrix
-        env:
-          PROFILE: ${{ inputs.profile || 'stock' }}
         run: |
           set -eu
-          matrix=$(yq -oj -I0 'build.yaml')
-          if [ "$PROFILE" = dya ]; then
-            flags=$(grep '^CONFIG_' dya/studio.conf | sed 's/^/-D/' | paste -sd ' ' -)
-            matrix=$(printf '%s' "$matrix" | jq -c --arg flags "$flags" '
-              {include: [.include[] | select(.shield == "eyelash_corne_left" or .shield == "eyelash_corne_right")
-                | . + {profile: (if .shield == "eyelash_corne_left" then "dya" else "stock" end),
-                        "artifact-name": (.["artifact-name"] + "-v16-dya-test")}
-                | if .profile == "dya" then .["cmake-args"] += (" " + $flags) else . end]}')
-          else
-            matrix=$(printf '%s' "$matrix" | jq -c '{include: [.include[] | . + {profile:"stock"}]}')
-          fi
+          flags=$(grep '^CONFIG_' dya/studio.conf | sed 's/^/-D/' | paste -sd ' ' -)
+          matrix=$(yq -oj -I0 'build.yaml' | jq -c --arg flags "$flags" '
+            {include: [.include[] |
+              if .shield == "eyelash_corne_left" then
+                .["cmake-args"] += (" " + $flags)
+              else . end]}')
           echo "build_matrix=$matrix" >> "$GITHUB_ENV"
           printf '%s\n' "$matrix"
 
@@ -108,15 +89,15 @@ jobs:
             cp -R config/* "${{ env.base_dir }}/config/"
           fi
 
-      - name: Select isolated DYA manifest (central candidate only)
-        if: ${{ matrix.profile == 'dya' }}
+      - name: Select DYA manifest for left half
+        if: ${{ matrix.shield == 'eyelash_corne_left' }}
         run: |
           set -eu
           test "${{ env.base_dir }}" != "${GITHUB_WORKSPACE}"
           cp config/west-dya.yml "${{ env.base_dir }}/config/west.yml"
 
       - name: Cache west modules
-        if: ${{ matrix.profile == 'stock' }}
+        if: ${{ matrix.shield != 'eyelash_corne_left' }}
         uses: actions/cache@v4
         continue-on-error: true
         env:
@@ -170,10 +151,10 @@ jobs:
           python3 "${GITHUB_WORKSPACE}/scripts/compose_firmware.py" --check
           sh "${GITHUB_WORKSPACE}/scripts/apply_corne_patches.sh"
 
-      - name: Prepare experimental DYA Custom RPC and Fast Keymap
-        if: ${{ matrix.profile == 'dya' }}
+      - name: Prepare DYA Custom RPC and Fast Keymap
+        if: ${{ matrix.shield == 'eyelash_corne_left' }}
         env:
-          DYA_RPC_REF: ${{ inputs.dya_rpc_ref || 'v0.3+custom-studio-protocol' }}
+          DYA_RPC_REF: 35bb5dafecd5931c432c74e1b630cf12097671e4
           BASE_DIR: ${{ env.base_dir }}
           AUDIT_DIR: ${{ env.build_dir }}-dya-audit
         run: |
@@ -367,7 +348,7 @@ jobs:
           fi
 
       - name: Verify DYA candidate compiled with all required options
-        if: ${{ success() && matrix.profile == 'dya' }}
+        if: ${{ success() && matrix.shield == 'eyelash_corne_left' }}
         shell: sh -e {0}
         env:
           BUILD_DIR: ${{ env.build_dir }}
@@ -394,6 +375,8 @@ jobs:
           fi
           echo "Checking final linker map: $map_file"
           grep -Fq 'fast_keymap' "$map_file"
+          grep -Fq 'zmk_rpc_custom_subsystem_cormoran_rsr' "$map_file"
+          grep -Fq 'zmk_rpc_custom_subsystem_cormoran_ble' "$map_file"
           test -s "$BUILD_DIR/zephyr/zmk.elf"
           grep -Eq '^#define DT_N_S_behaviors_S_key_press_CORNE_DYA_FIRST_LABEL[[:space:]]+"kp"$' "$BUILD_DIR/zephyr/include/generated/devicetree_generated.h"
           test -s "$BUILD_DIR/zephyr/zmk.uf2"
@@ -401,7 +384,7 @@ jobs:
           cp "$BUILD_DIR/zephyr/.config" "$BUILD_DIR-dya-audit/kconfig.txt"
 
       - name: Collect DYA compatibility source evidence
-        if: ${{ !cancelled() && matrix.profile == 'dya' }}
+        if: ${{ !cancelled() && matrix.shield == 'eyelash_corne_left' }}
         shell: sh -e {0}
         env:
           BASE_DIR: ${{ env.base_dir }}
@@ -448,24 +431,23 @@ jobs:
           done
 
       - name: Archive DYA build audit
-        if: ${{ always() && matrix.profile == 'dya' }}
+        if: ${{ always() && matrix.shield == 'eyelash_corne_left' }}
         uses: actions/upload-artifact@v4
         with:
-          name: dya-audit-v16
+          name: dya-audit-v17
           path: ${{ env.build_dir }}-dya-audit
           if-no-files-found: warn
 
       - name: Rename artifacts
-        shell: sh -x {0}
+        shell: sh -e {0}
+        env:
+          BUILD_DIR: ${{ env.build_dir }}
+          ARTIFACT_NAME: ${{ env.artifact_name }}
         run: |
-          mkdir -p "${{ env.build_dir }}/artifacts"
-          if [ -f "${{ env.build_dir }}/zephyr/zmk.uf2" ]; then
-            cp "${{ env.build_dir }}/zephyr/zmk.uf2" \
-               "${{ env.build_dir }}/artifacts/${{ env.artifact_name }}.uf2"
-          elif [ -f "${{ env.build_dir }}/zephyr/zmk.bin" ]; then
-            cp "${{ env.build_dir }}/zephyr/zmk.bin" \
-               "${{ env.build_dir }}/artifacts/${{ env.artifact_name }}.bin"
-          fi
+          set -eu
+          test -s "$BUILD_DIR/zephyr/zmk.uf2"
+          mkdir -p "$BUILD_DIR/artifacts"
+          cp "$BUILD_DIR/zephyr/zmk.uf2" "$BUILD_DIR/artifacts/$ARTIFACT_NAME.uf2"
 
       - name: Archive (${{ env.display_name }})
         uses: actions/upload-artifact@v4
@@ -482,6 +464,6 @@ jobs:
       - name: Merge Artifacts
         uses: actions/upload-artifact/merge@v4
         with:
-          name: ${{ inputs.profile == 'dya' && 'firmware-v16-dya-test' || 'firmware' }}
+          name: firmware
           pattern: artifact-*
           delete-merged: true

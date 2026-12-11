@@ -375,18 +375,19 @@ def test_profiles():
     assert stock["projects"][0]["revision"]=="v0.3.0"
     assert stock["projects"][1]["revision"]=="a8674a9"
     wf=yaml.safe_load((ROOT/".github/workflows/build.yml").read_text())
+    assert wf[True]["workflow_dispatch"] is None
     steps=wf["jobs"]["build"]["steps"]
-    candidate=next(s for s in steps if s["name"].startswith("Prepare experimental DYA"))
-    assert candidate["if"]=="${{ matrix.profile == 'dya' }}"
+    candidate=next(s for s in steps if s["name"].startswith("Prepare DYA"))
+    assert candidate["if"]=="${{ matrix.shield == 'eyelash_corne_left' }}"
+    assert candidate["env"]["DYA_RPC_REF"]=="35bb5dafecd5931c432c74e1b630cf12097671e4"
     assert steps.index(candidate)>next(i for i,s in enumerate(steps) if s["name"]=="Apply verified V15 hardware patches")
-    assert next(s for s in steps if s["name"]=="Cache west modules")["if"]=="${{ matrix.profile == 'stock' }}"
-    assert "firmware-v16-dya-test" in (ROOT/".github/workflows/build.yml").read_text()
+    assert next(s for s in steps if s["name"]=="Cache west modules")["if"]=="${{ matrix.shield != 'eyelash_corne_left' }}"
+    assert wf["jobs"]["merge"]["steps"][0]["with"]["name"]=="firmware"
     config=(ROOT/"dya/studio.conf").read_text()
-    names=__import__("re").findall(r'display-name\s*=\s*"([^"]*)"', (ROOT/"config/eyelash_corne.keymap").read_text())
+    names=re.findall(r'display-name\s*=\s*"([^"]*)"', (ROOT/"config/eyelash_corne.keymap").read_text())
     assert names and max(len(n.encode()) for n in names)<32
     assert "CONFIG_ZMK_KEYMAP_LAYER_NAME_MAX_LEN=32" in config
-    print("PASS: stock manifest pinned, DYA isolated to central candidate, layer-name buffer validated")
-
+    print("PASS: one build, exact donor, DYA central, unchanged right/reset base, layer-name buffer")
 
 def test_final_linker_map_name():
     import os
@@ -412,7 +413,7 @@ def test_final_linker_map_name():
                 env={**os.environ,"BUILD_DIR":str(build)},capture_output=True,text=True)
         for name in ("zmk.map","zephyr_final.map","zephyr.map"):
             for f in zephyr.glob("*.map"): f.unlink()
-            (zephyr/name).write_text(" .text.fast_keymap_rpc_handle_request\n")
+            (zephyr/name).write_text(" .text.fast_keymap_rpc_handle_request\nzmk_rpc_custom_subsystem_cormoran_rsr\nzmk_rpc_custom_subsystem_cormoran_ble\n")
             result = run()
             assert result.returncode == 0, result.stderr
         for f in zephyr.glob("*.map"): f.unlink()
@@ -420,7 +421,7 @@ def test_final_linker_map_name():
         assert run().returncode != 0
         (zephyr/"zmk.map").write_text("unrelated module")
         assert run().returncode != 0
-        (zephyr/"zmk.map").write_text("fast_keymap")
+        (zephyr/"zmk.map").write_text("fast_keymap\nzmk_rpc_custom_subsystem_cormoran_rsr\nzmk_rpc_custom_subsystem_cormoran_ble\n")
         (zephyr/"zmk.uf2").unlink()
         assert run().returncode != 0
         (zephyr/"zmk.uf2").write_bytes(b"fixture UF2")

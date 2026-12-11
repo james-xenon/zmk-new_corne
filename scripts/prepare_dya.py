@@ -389,6 +389,8 @@ def prepare(base, audit, ref):
         report["protected_app_tree_sha256"] = digest(
             json.dumps(protected, sort_keys=True).encode("utf-8"))
         report["preserved_stock_studio_transport"] = True
+        from install_v17_studio import install
+        report["v17_studio_extensions"] = install(base, audit, stock)
         report["status"] = "prepared_not_compiled"
         save()
         print("DYA Custom RPC prepared with matching client schema; full ARM build required")
