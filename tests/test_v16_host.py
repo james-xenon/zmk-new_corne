@@ -387,6 +387,47 @@ def test_profiles():
     assert "CONFIG_ZMK_KEYMAP_LAYER_NAME_MAX_LEN=32" in config
     print("PASS: stock manifest pinned, DYA isolated to central candidate, layer-name buffer validated")
 
+
+def test_final_linker_map_name():
+    import os
+    workflow = yaml.safe_load((ROOT/".github/workflows/build.yml").read_text())
+    step = next(s for s in workflow["jobs"]["build"]["steps"]
+                if s["name"] == "Verify DYA candidate compiled with all required options")
+    script = step["run"]
+    required = re.search(r"for option in (.*?)\s*; do", script).group(1).split()
+    with tempfile.TemporaryDirectory() as tmp:
+        build = Path(tmp)/"build"
+        zephyr = build/"zephyr"
+        zephyr.mkdir(parents=True)
+        (Path(tmp)/"build-dya-audit").mkdir()
+        (zephyr/".config").write_text("\n".join(required)+"\n")
+        header = zephyr/"include/generated/devicetree_generated.h"
+        header.parent.mkdir(parents=True)
+        header.write_text('#define DT_N_S_behaviors_S_key_press_CORNE_DYA_FIRST_LABEL "kp"\n')
+        # Fixture output files, not firmware binaries.
+        (zephyr/"zmk.elf").write_bytes(b"fixture ELF")
+        (zephyr/"zmk.uf2").write_bytes(b"fixture UF2")
+        def run():
+            return subprocess.run(["sh", "-e", "-c", script],
+                env={**os.environ,"BUILD_DIR":str(build)},capture_output=True,text=True)
+        for name in ("zmk.map","zephyr_final.map","zephyr.map"):
+            for f in zephyr.glob("*.map"): f.unlink()
+            (zephyr/name).write_text(" .text.fast_keymap_rpc_handle_request\n")
+            result = run()
+            assert result.returncode == 0, result.stderr
+        for f in zephyr.glob("*.map"): f.unlink()
+        (zephyr/"zephyr_pre0.map").write_text("fast_keymap")
+        assert run().returncode != 0
+        (zephyr/"zmk.map").write_text("unrelated module")
+        assert run().returncode != 0
+        (zephyr/"zmk.map").write_text("fast_keymap")
+        (zephyr/"zmk.uf2").unlink()
+        assert run().returncode != 0
+        (zephyr/"zmk.uf2").write_bytes(b"fixture UF2")
+        (zephyr/".config").write_text("\n".join(required[1:])+"\n")
+        assert run().returncode != 0
+    print("PASS: actual workflow verification accepts final linker map names and rejects missing outputs/options")
+
 if __name__ == "__main__":
     test_original_sources()
     test_accessors()
@@ -394,3 +435,4 @@ if __name__ == "__main__":
     test_donor_scope()
     test_zephyr35_behavior_labels()
     test_profiles()
+    test_final_linker_map_name()

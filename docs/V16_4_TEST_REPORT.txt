@@ -1,0 +1,16 @@
+Actual GitHub Actions V16.3: both ARM builds completed; left 401/401, zmk.elf and zmk.uf2 produced. Artifact publication blocked by wrong map filename.
+FLASH: 325924 B (40.19%); RAM: 107692 B (41.08%).
+V16.4: workflow-only repair; hardware and DYA sources unchanged.
+New ARM build and hardware test not performed here.
+
+OK: patches/rgb_underglow.c, 72255 bytes
+OK: patches/ws2812_widget.c, 75848 bytes
+OK: patches/activity_v8.c, 13568 bytes
+PASS: V16 release baseline compared to every original V15 file
+PASS: generated sources equal ordered fragments; patch pipeline shell syntax valid
+PASS: actual DYA getter code, selected-to-stock mapping, pending bits, invalid IDs, no writes
+PASS: actual source insertion; rejects duplicates, modified protobuf contracts and unrelated paths
+PASS: all 11 logged donor changes excluded; stock Studio BLE/lock kept; custom options only
+PASS: audited full alias C source compiled and run with/without /macros; actual Zephyr generator; exact input guards
+PASS: stock manifest pinned, DYA isolated to central candidate, layer-name buffer validated
+PASS: actual workflow verification accepts final linker map names and rejects missing outputs/options

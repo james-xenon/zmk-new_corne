@@ -1,4 +1,4 @@
-name: Build Corne V16.3 (stock / DYA candidate)
+name: Build Corne V16.4 (stock / DYA candidate)
 
 on:
   workflow_dispatch:
@@ -376,7 +376,25 @@ jobs:
           for option in CONFIG_ZMK_FAST_KEYMAP=y CONFIG_ZMK_FAST_KEYMAP_STUDIO_RPC=y CONFIG_ZMK_FAST_KEYMAP_DEFAULT_LAYER=y CONFIG_ZMK_STUDIO_RPC_RX_BUF_SIZE=512 CONFIG_ZMK_STUDIO_RPC_CUSTOM_SUBSYSTEM_REQUEST_PAYLOAD_MAX_BYTES=192 CONFIG_ZMK_KEYMAP_SETTINGS_STORAGE=y CONFIG_ZMK_KEYMAP_LAYER_NAME_MAX_LEN=32 CONFIG_ZMK_STUDIO_TRANSPORT_BLE=y CONFIG_ZMK_STUDIO_TRANSPORT_UART=y; do
             grep -Fxq "$option" "$BUILD_DIR/zephyr/.config"
           done
-          grep -Fq 'fast_keymap' "$BUILD_DIR/zephyr/zephyr.map"
+          # ZMK overrides Zephyr's CONFIG_KERNEL_BIN_NAME to "zmk".
+          # Zephyr 3.5 copies the final linker map to KERNEL_MAP_NAME.
+          # Accept the actual final map and the final-pass map if present;
+          # never use a pre-link map as proof of final linkage.
+          map_file=""
+          for name in zmk.map zephyr_final.map zephyr.map; do
+            if [ -s "$BUILD_DIR/zephyr/$name" ]; then
+              map_file="$BUILD_DIR/zephyr/$name"
+              break
+            fi
+          done
+          if [ -z "$map_file" ]; then
+            echo "ERROR: final linker map not found. Available outputs:" >&2
+            ls -la "$BUILD_DIR/zephyr" >&2
+            exit 1
+          fi
+          echo "Checking final linker map: $map_file"
+          grep -Fq 'fast_keymap' "$map_file"
+          test -s "$BUILD_DIR/zephyr/zmk.elf"
           grep -Eq '^#define DT_N_S_behaviors_S_key_press_CORNE_DYA_FIRST_LABEL[[:space:]]+"kp"$' "$BUILD_DIR/zephyr/include/generated/devicetree_generated.h"
           test -s "$BUILD_DIR/zephyr/zmk.uf2"
           echo "DYA candidate passed build/config checks (not hardware tested)" > "$BUILD_DIR-dya-audit/build-status.txt"
@@ -408,6 +426,18 @@ jobs:
             if [ -e "$BASE_DIR/zmk/$rel" ]; then
               mkdir -p "$audit/zmk/$(dirname "$rel")"
               cp -R "$BASE_DIR/zmk/$rel" "$audit/zmk/$rel"
+            fi
+          done
+          if [ -d "$BUILD_DIR/zephyr" ]; then
+            ls -la "$BUILD_DIR/zephyr" > "$BUILD_DIR-dya-audit/build-outputs.txt"
+          fi
+          if [ -f "$BUILD_DIR/zephyr/.config" ]; then
+            cp "$BUILD_DIR/zephyr/.config" "$BUILD_DIR-dya-audit/kconfig.txt"
+          fi
+          for name in zmk.map zephyr_final.map zephyr.map; do
+            if [ -s "$BUILD_DIR/zephyr/$name" ]; then
+              cp "$BUILD_DIR/zephyr/$name" "$BUILD_DIR-dya-audit/final-linker.map"
+              break
             fi
           done
           for rel in .config zephyr.dts include/generated/devicetree_generated.h; do
