@@ -381,7 +381,12 @@ def test_profiles():
     modules=json.loads((ROOT/"dya/v18/modules.json").read_text())
     assert [p["name"] for p in dya["projects"][2:-2]]==[m["module"] for m in modules]
     assert all("import" not in p for p in dya["projects"][:-2])
-    assert next(p for p in dya["projects"] if p["name"]=="zmk-feature-default-layer")["revision"]=="codex/custom-rpc-rewrite"
+    # V18.5 pins the exact Default Layer commit from the successful contract
+    # check in the V18.4 audit, not the moving codex/custom-rpc-rewrite branch.
+    audited=json.loads((ROOT/"dya/v18_5/manifest.json").read_text())["modules"]
+    assert next(p for p in dya["projects"] if p["name"]=="zmk-feature-default-layer")["revision"]==audited["zmk-feature-default-layer"]
+    assert all(next(p for p in dya["projects"] if p["name"]==name)["revision"]==revision
+               for name,revision in audited.items())
     assert stock["projects"][0]["revision"]=="v0.3.0"
     assert stock["projects"][1]["revision"]=="a8674a9"
     wf=yaml.safe_load((ROOT/".github/workflows/build.yml").read_text())
@@ -418,20 +423,33 @@ def test_final_linker_map_name():
         # Fixture output files, not firmware binaries.
         (zephyr/"zmk.elf").write_bytes(b"fixture ELF")
         (zephyr/"zmk.uf2").write_bytes(b"fixture UF2")
+        (build/"build.ninja").write_text("LINK_FLAGS = -Wl,--wrap=bt_gatt_check_perm\n")
         def run():
             return subprocess.run(["sh", "-e", "-c", script],
                 env={**os.environ,"BUILD_DIR":str(build)},capture_output=True,text=True)
         for name in ("zmk.map","zephyr_final.map","zephyr.map"):
             for f in zephyr.glob("*.map"): f.unlink()
-            (zephyr/name).write_text(" .text.fast_keymap_rpc_handle_request\nzmk_rpc_custom_subsystem_cormoran_rsr\nzmk_rpc_custom_subsystem_cormoran_ble\nzmk_rpc_custom_subsystem_cormoran_custom_settings\nzmk_rpc_custom_subsystem_cormoran__runtime_macro\nzmk_rpc_custom_subsystem_cormoran__runtime_combo\nzmk_rpc_custom_subsystem_cormoran__runtime_tapdance\nzmk_rpc_custom_subsystem_cormoran__os_detection\nzmk_rpc_custom_subsystem_cormoran__default_layer\nzmk_rpc_custom_subsystem_zmk__settings\nzmk_rpc_custom_subsystem_zmk__device_info\n")
+            (zephyr/name).write_text(" .text.fast_keymap_rpc_handle_request\nzmk_rpc_custom_subsystem_cormoran_rsr\nzmk_rpc_custom_subsystem_cormoran_ble\nzmk_rpc_custom_subsystem_cormoran_custom_settings\nzmk_rpc_custom_subsystem_cormoran__runtime_macro\nzmk_rpc_custom_subsystem_cormoran__runtime_combo\nzmk_rpc_custom_subsystem_cormoran__runtime_tapdance\nzmk_rpc_custom_subsystem_cormoran__os_detection\n__wrap_bt_gatt_check_perm\nbt_gatt_check_perm\nzmk_rpc_custom_subsystem_cormoran__default_layer\nzmk_rpc_custom_subsystem_zmk__settings\nzmk_rpc_custom_subsystem_zmk__device_info\n")
             result = run()
             assert result.returncode == 0, result.stderr
+        # New wrapper must be both linked and enabled; permission-function
+        # name must be distinct from its __wrap symbol.
+        ninja=build/"build.ninja"
+        link_flags=ninja.read_text()
+        ninja.write_text("LINK_FLAGS =")
+        assert run().returncode != 0
+        ninja.write_text(link_flags)
+        map_path=zephyr/"zephyr.map"
+        final_map=map_path.read_text()
+        map_path.write_text(final_map.replace("\nbt_gatt_check_perm\n","\n"))
+        assert run().returncode != 0
+        map_path.write_text(final_map)
         for f in zephyr.glob("*.map"): f.unlink()
         (zephyr/"zephyr_pre0.map").write_text("fast_keymap")
         assert run().returncode != 0
         (zephyr/"zmk.map").write_text("unrelated module")
         assert run().returncode != 0
-        (zephyr/"zmk.map").write_text("fast_keymap\nzmk_rpc_custom_subsystem_cormoran_rsr\nzmk_rpc_custom_subsystem_cormoran_ble\nzmk_rpc_custom_subsystem_cormoran_custom_settings\nzmk_rpc_custom_subsystem_cormoran__runtime_macro\nzmk_rpc_custom_subsystem_cormoran__runtime_combo\nzmk_rpc_custom_subsystem_cormoran__runtime_tapdance\nzmk_rpc_custom_subsystem_cormoran__os_detection\nzmk_rpc_custom_subsystem_cormoran__default_layer\nzmk_rpc_custom_subsystem_zmk__settings\nzmk_rpc_custom_subsystem_zmk__device_info\n")
+        (zephyr/"zmk.map").write_text("fast_keymap\nzmk_rpc_custom_subsystem_cormoran_rsr\nzmk_rpc_custom_subsystem_cormoran_ble\nzmk_rpc_custom_subsystem_cormoran_custom_settings\nzmk_rpc_custom_subsystem_cormoran__runtime_macro\nzmk_rpc_custom_subsystem_cormoran__runtime_combo\nzmk_rpc_custom_subsystem_cormoran__runtime_tapdance\nzmk_rpc_custom_subsystem_cormoran__os_detection\n__wrap_bt_gatt_check_perm\nbt_gatt_check_perm\nzmk_rpc_custom_subsystem_cormoran__default_layer\nzmk_rpc_custom_subsystem_zmk__settings\nzmk_rpc_custom_subsystem_zmk__device_info\n")
         (zephyr/"zmk.uf2").unlink()
         assert run().returncode != 0
         (zephyr/"zmk.uf2").write_bytes(b"fixture UF2")

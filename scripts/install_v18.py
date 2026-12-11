@@ -262,7 +262,9 @@ def verify(base,central):
         require(path.is_file() and path.read_bytes()==data,"V18 power source mismatch: "+str(path))
     print("V18 power source transformation verified exactly; original sleep/PM path retained")
 
-def install(base,audit,central):
+def install(base,audit,central,compatibility_plan=None):
+    # Existing host fixtures cover V18.4's baseline. Production CLI below
+    # always supplies the V18.5 compatibility plan.
     inventory()
     audit.mkdir(parents=True,exist_ok=True)
     edits=transformed(base,central)
@@ -346,6 +348,8 @@ def install(base,audit,central):
             dest=zmk/"app/src/studio"/name
             require(not dest.exists(),"Unexpected local RPC collision: "+str(dest))
             edits[dest]=(SRC/name).read_bytes()
+    if central and compatibility_plan is not None:
+        edits.update(compatibility_plan(base,edits))
     report=[]
     for dest,data in edits.items():
         report.append({"path":str(dest.relative_to(base)),
@@ -364,5 +368,11 @@ if __name__=="__main__":
     ap.add_argument("--role",choices=("left","right"),required=True)
     ap.add_argument("--verify",action="store_true")
     args=ap.parse_args()
-    if args.verify: verify(args.base,args.role=="left")
-    else: install(args.base,args.audit,args.role=="left")
+    central=args.role=="left"
+    from port_v18_5 import plan as compat_plan, verify as compat_verify
+    if args.verify:
+        verify(args.base,central)
+    else:
+        install(args.base,args.audit,central,compatibility_plan=compat_plan)
+    if central:
+        compat_verify(args.base)

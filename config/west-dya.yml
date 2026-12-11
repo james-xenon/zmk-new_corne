@@ -21,33 +21,33 @@ manifest:
 
     - name: zmk-feature-custom-settings
       url: https://github.com/cormoran/zmk-feature-custom-settings
-      revision: main
+      revision: c6a7fef3a3be3d3ace5de9a4b0628c6418cd1f3f
       path: modules/zmk-feature-custom-settings
 
     - name: zmk-feature-runtime-macro
       url: https://github.com/cormoran/zmk-feature-runtime-macro
-      revision: main
+      revision: 38530962eb7061b60efcb98e84585cfb1f0cb6de
       path: modules/zmk-feature-runtime-macro
 
     - name: zmk-feature-runtime-combo
       url: https://github.com/cormoran/zmk-feature-runtime-combo
-      revision: main
+      revision: d9490e7b5d41c516221d131241009e81740efcee
       path: modules/zmk-feature-runtime-combo
 
     - name: zmk-feature-runtime-tapdance
       url: https://github.com/cormoran/zmk-feature-runtime-tapdance
-      revision: main
+      revision: 3ed2c36ed94b16601eeba2ed39a27cc93e9a53ee
       path: modules/zmk-feature-runtime-tapdance
 
     - name: zmk-feature-os-detection
       url: https://github.com/cormoran/zmk-feature-os-detection
-      revision: main
+      revision: 3052679f645b8fc1997275c2eaa6b86bdd55ca01
       path: modules/zmk-feature-os-detection
 
     # DYA's dedicated RPC contract, not the main/v4-only implementation.
     - name: zmk-feature-default-layer
       url: https://github.com/cormoran/zmk-feature-default-layer
-      revision: codex/custom-rpc-rewrite
+      revision: b25cb5b324da2d9bbc84e1877c775f5b2b7c6845
       path: modules/zmk-feature-default-layer
 
     - name: zmk

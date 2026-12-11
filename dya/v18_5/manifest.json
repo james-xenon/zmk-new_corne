@@ -1,0 +1,69 @@
+{
+  "base_commit": "be8d238f08456f09ee2a04dfbdf78fce5179844b",
+  "zmk_commit": "edf5c0814fd3ea202e43aad2d68fd32e882a518c",
+  "zephyr_commit_prefix": "dacab4875df7",
+  "modules": {
+    "zmk-feature-custom-settings": "c6a7fef3a3be3d3ace5de9a4b0628c6418cd1f3f",
+    "zmk-feature-runtime-macro": "38530962eb7061b60efcb98e84585cfb1f0cb6de",
+    "zmk-feature-runtime-combo": "d9490e7b5d41c516221d131241009e81740efcee",
+    "zmk-feature-runtime-tapdance": "3ed2c36ed94b16601eeba2ed39a27cc93e9a53ee",
+    "zmk-feature-os-detection": "3052679f645b8fc1997275c2eaa6b86bdd55ca01",
+    "zmk-feature-default-layer": "b25cb5b324da2d9bbc84e1877c775f5b2b7c6845"
+  },
+  "files": [
+    {
+      "target": "modules/zmk-feature-os-detection/src/os_detection_core.c",
+      "file": "os_detection_core.c",
+      "before_sha256_lf": "8b9864153db5fd2eb65a55108fa4c9cd99997c5dd140f61b421ad80d95ab8fbc",
+      "after_sha256_lf": "ff15492615f8f311cb76b5ccf865c467b0a3fbb6e775fd10ff5c608875e6e1e6"
+    },
+    {
+      "target": "modules/zmk-feature-os-detection/src/os_detection_ble.c",
+      "file": "os_detection_ble.c",
+      "before_sha256_lf": "aeecf5548573d17288ec4a0bbefdbd1ff30c059903177855d756b2dff469e78f",
+      "after_sha256_lf": "0ec3d2b43f119e2649fcf30c1cd00f2db66f7e5c984c132ed7ba018f11ec39fc"
+    },
+    {
+      "target": "modules/zmk-feature-os-detection/Kconfig",
+      "file": "os_detection.Kconfig",
+      "before_sha256_lf": "6fd3c98b791f506e1e50f5a5874804f17f982cd02902d4fc15c68702d3cb4108",
+      "after_sha256_lf": "a6dba45953acc411b2ab273d3247ef1e78af57aaf87a38d00c78081ef1a1eb1c"
+    },
+    {
+      "target": "modules/zmk-feature-default-layer/include/cormoran/default-layer/default_layer.h",
+      "file": "default_layer.h",
+      "before_sha256_lf": "4a798bb7e754b9ed924d2d5a3cabbb70728cc1652a63d04d3899ebed1b7c4250",
+      "after_sha256_lf": "207439d9976ddf6371c500bd70126afc445e851fbeb7bb96466aa4c45b2661df"
+    },
+    {
+      "target": "modules/zmk-feature-default-layer/src/default_layer.c",
+      "file": "default_layer.c",
+      "before_sha256_lf": "da271813c95d1048ded244c01e8225bb38c998bc2246ba481e15e311a82e2997",
+      "after_sha256_lf": "3739a98741601d9a4cbfe243f8df215b81dbea0dd3017ef2303f9f5c744e0992"
+    },
+    {
+      "target": "modules/zmk-feature-default-layer/src/behaviors/behavior_default_layer.c",
+      "file": "behavior_default_layer.c",
+      "before_sha256_lf": "48bec48e8419615f5504a2bdbfe4f0062f87f3d8c348f0eacba95bed7cf17a0b",
+      "after_sha256_lf": "61bfc81e9d0fd2354cbf9e054c11ed4c18df2acb5d82e5d5eb753ff6586c5d10"
+    },
+    {
+      "target": "modules/zmk-feature-default-layer/src/studio/default_layer_handler.c",
+      "file": "default_layer_handler.c",
+      "before_sha256_lf": "b8444a1212b5f8ff439b8c2948610616db6c4d0ce90df5088f2e0b29e6a2e803",
+      "after_sha256_lf": "9a496818b1cec4c88da037d43f15e9538c27c51ac51523601fb89b0ac2ea691f"
+    },
+    {
+      "target": "zmk/app/include/zmk/studio/custom.h",
+      "file": "studio_custom.h",
+      "before_sha256_lf": "07dbe5eb330d61978b0c43e49819d6405e88f2e2f4fe5bd11a9249099c981b56",
+      "after_sha256_lf": "f5105b24ceda99a3d74ae642cc8298434602e24094eb2550bc97f1e59cd51816"
+    },
+    {
+      "target": "modules/zmk-feature-os-detection/CMakeLists.txt",
+      "file": "os_detection.CMakeLists.txt",
+      "before_sha256_lf": "15c31aa915c79434478ee03b036bce402a78c62cc192583f649cc18467e44647",
+      "after_sha256_lf": "26cabd9e1090ea24cf13d6ca20ec50c89919d61a4555fe691d9e7059b98e167c"
+    }
+  ]
+}
