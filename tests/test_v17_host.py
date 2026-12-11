@@ -122,7 +122,10 @@ def test_matrix():
             assert "profile" not in e
             if e["shield"]=="eyelash_corne_left":
                 assert "-DCONFIG_ZMK_FAST_KEYMAP=y" in e["cmake-args"]
-            else:assert "ZMK_FAST_KEYMAP" not in e.get("cmake-args","")
+                assert "-DCONFIG_ZMK_STUDIO_RPC_TX_BUF_SIZE=512" in e["cmake-args"]
+            else:
+                assert "ZMK_FAST_KEYMAP" not in e.get("cmake-args","")
+                assert "ZMK_STUDIO_RPC_TX_BUF_SIZE" not in e.get("cmake-args","")
     assert "inputs.profile" not in (ROOT/".github/workflows/build.yml").read_text()
     for job in workflow["jobs"].values():
         for s in job.get("steps",[]):

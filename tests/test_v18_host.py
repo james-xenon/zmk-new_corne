@@ -413,5 +413,56 @@ def test_client_contract_git_eol():
             assert mod.verify_client_contract(f,spec)==mod.verify_client_contract(src/spec["contract"],spec)
     print("PASS: all six contracts survive Windows CRLF -> Git -> Linux LF; changed/missing content rejected")
 
+
+def test_tx_buffer_and_diagnostics():
+    # Exercise the exact central configuration and post-build guard, plus
+    # the same minimum constraint reported by the real Tap Dance compiler.
+    import os
+    options=[line for line in (ROOT/"dya/studio.conf").read_text().splitlines()
+             if line.startswith("CONFIG_ZMK_STUDIO_RPC_TX_BUF_SIZE=")]
+    assert options==["CONFIG_ZMK_STUDIO_RPC_TX_BUF_SIZE=512"]
+    size=int(options[0].split("=")[1])
+    with tempfile.TemporaryDirectory() as td:
+        t=Path(td)
+        c=t/"tx.c"
+        write(c,'_Static_assert(CONFIG_ZMK_STUDIO_RPC_TX_BUF_SIZE >= 256, "Tap Dance TX minimum");\nint main(void){return 0;}\n')
+        for capacity,expected in ((64,False),(256,True),(size,True)):
+            r=subprocess.run(["cc","-std=c11",f"-DCONFIG_ZMK_STUDIO_RPC_TX_BUF_SIZE={capacity}",
+                              str(c),"-o",str(t/"tx")],capture_output=True,text=True)
+            assert (r.returncode==0)==expected,r.stderr
+        workflow=yaml.safe_load((ROOT/".github/workflows/build.yml").read_text())
+        steps=workflow["jobs"]["build"]["steps"]
+        build=next(s for s in steps if s.get("id")=="west_build")
+        assert not build.get("continue-on-error",False)
+        verify=next(s for s in steps if s["name"]=="Verify DYA candidate compiled with all required options")
+        assert "CONFIG_ZMK_STUDIO_RPC_TX_BUF_SIZE=512" in verify["run"]
+        diag=next(s for s in steps if s["name"]=="Collect additional independent compiler errors")
+        assert diag["if"]=="${{ failure() && steps.west_build.outcome == 'failure' && matrix.shield == 'eyelash_corne_left' }}"
+        assert diag["timeout-minutes"]==3
+        assert steps.index(build)<steps.index(diag)<steps.index(verify)
+        assert workflow["jobs"]["merge"]["needs"]=="build"
+        # Stub only the CMake process to check actual shell control flow,
+        # argument passing and diagnostic file creation. This is not ARM.
+        bd=t/"build";bd.mkdir()
+        fake=t/"bin";fake.mkdir()
+        cm=fake/"cmake"
+        write(cm,'#!/bin/sh\nprintf "%s\\n" "$@"\necho "fixture compiler error"\nexit 7\n')
+        cm.chmod(0o755)
+        env={**os.environ,"BUILD_DIR":str(bd),"PATH":str(fake)+os.pathsep+os.environ["PATH"]}
+        def run():
+            return subprocess.run(["sh","-e","-c",diag["run"]],env=env,capture_output=True,text=True)
+        r=run()
+        assert r.returncode==0 and "No configured Ninja build" in r.stdout
+        assert not (t/"build-dya-audit").exists()
+        write(bd/"build.ninja","# fixture\n")
+        r=run()
+        assert r.returncode==7,r.stderr
+        report=(t/"build-dya-audit/additional-compile-errors.txt").read_text()
+        assert report.splitlines()[:5]==["--build",str(bd),"--","-k","0"],report
+        assert "fixture compiler error" in report
+        assert "original build remains failed" in r.stdout
+    print("PASS: central TX=512, modeled Tap Dance TX assertion, post-build guard and failure-only compiler diagnostics")
+
 if __name__=="__main__":
+    test_tx_buffer_and_diagnostics()
     test_client_contract_git_eol();test_default_layer_port();test_linker_port();test_install();test_activity(False);test_activity(True);test_rpc();test_workflow()
