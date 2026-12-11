@@ -166,6 +166,92 @@ if ZMK_STUDIO_RPC
     else: raise AssertionError("Unexpected Kconfig directive accepted")
     print("PASS: all 11 logged donor changes excluded; stock Studio BLE/lock kept; custom options only")
 
+
+def test_zephyr35_behavior_labels():
+    from types import SimpleNamespace
+    dya = load("prepare_dya")
+    generator = """def write_idents_and_existence(node):
+    idents = []
+    # Node labels
+    idents.extend(f"N_NODELABEL_{str2ident(label)}" for label in node.labels)
+    for ident in idents:
+        out_dt_define(ident, "DT_" + node.z_path_id)
+"""
+    alias = r"""#define FK_ALIAS_FIRST_LABEL_OR_NULL(node_id) \
+    COND_CODE_0(DT_NUM_NODELABELS(node_id), (NULL), \
+        (GET_ARG_N(1, DT_FOREACH_NODELABEL(node_id, DT_NODELABEL_STRING_ARRAY_ENTRY_INTERNAL))))
+#define FK_ALIAS_TABLE_ENTRY(node_id) \
+    {DEVICE_DT_NAME(node_id), FK_ALIAS_FIRST_LABEL_OR_NULL(node_id)},
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        gen = root/"zephyr/scripts/dts/gen_defines.py"
+        fast = root/"fast"
+        src = fast/"src/behavior_alias.c"
+        audit = root/"audit"
+        gen.parent.mkdir(parents=True)
+        src.parent.mkdir(parents=True)
+        audit.mkdir()
+        gen.write_text(generator)
+        src.write_text(alias)
+        result = dya.adapt_behavior_aliases(root, fast, audit)
+        assert result["generator_before"] != result["generator_after"]
+        assert result["alias_before"] != result["alias_after"]
+        assert (audit/"zephyr35-fast-keymap-labels.patch").is_file()
+        # Execute the actual changed generator function with EDT-like nodes.
+        definitions = []
+        scope = {"str2ident": str.lower, "escape": lambda s: s,
+                 "out_dt_define": lambda name, value: definitions.append((name, value))}
+        exec(compile(gen.read_text(), str(gen), "exec"), scope)
+        parent = SimpleNamespace(path="/behaviors")
+        for key, labels, par in [
+            ("key_press", ["kp", "key_press"], parent),
+            ("custom", ["MixedCase", "second"], parent),
+            ("unlabelled", [], parent),
+            ("outside", ["elsewhere"], SimpleNamespace(path="/soc")),
+        ]:
+            scope["write_idents_and_existence"](SimpleNamespace(
+                z_path_id="N_S_behaviors_S_"+key, labels=labels, parent=par))
+        expected = [
+            ("N_S_behaviors_S_key_press_CORNE_DYA_FIRST_LABEL", '"kp"'),
+            ("N_S_behaviors_S_custom_CORNE_DYA_FIRST_LABEL", '"MixedCase"'),
+            ("N_S_behaviors_S_unlabelled_CORNE_DYA_FIRST_LABEL", "NULL"),
+        ]
+        assert [d for d in definitions if d[0].endswith("_CORNE_DYA_FIRST_LABEL")] == expected
+        # Compile the actual replacement macro using generated constants.
+        c = root/"test.c"
+        exe = root/"test"
+        c.write_text(
+            "#include <stddef.h>\n#include <string.h>\n#include <assert.h>\n"
+            "#define DT_CAT(a,b) a ## b\n#define DEVICE_DT_NAME(node) #node\n"
+            + "\n".join("#define DT_"+key+" "+value for key,value in expected)
+            + "\n" + src.read_text()
+            + """\nstatic const struct {const char *name; const char *alias;} rows[] = {
+    FK_ALIAS_TABLE_ENTRY(DT_N_S_behaviors_S_key_press)
+    FK_ALIAS_TABLE_ENTRY(DT_N_S_behaviors_S_custom)
+    FK_ALIAS_TABLE_ENTRY(DT_N_S_behaviors_S_unlabelled)
+};
+int main(void) {
+    assert(strcmp(rows[0].alias,"kp")==0);
+    assert(strcmp(rows[1].alias,"MixedCase")==0);
+    assert(rows[2].alias==NULL);
+    return 0;
+}
+""")
+        subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror",str(c),"-o",str(exe)],check=True)
+        subprocess.run([str(exe)],check=True)
+        # Do not silently patch a different generator or unknown macro.
+        try: dya.adapt_behavior_aliases(root, fast, audit)
+        except RuntimeError: pass
+        else: raise AssertionError("Duplicate patch accepted")
+        gen.write_text(generator.replace("idents.extend", "other.extend"))
+        src.write_text(alias)
+        try: dya.adapt_behavior_aliases(root, fast, audit)
+        except RuntimeError: pass
+        else: raise AssertionError("Unexpected generator accepted")
+        assert src.read_text() == alias
+    print("PASS: Zephyr 3.5 label generator, original label order/case, empty label, C compilation, scope and guards")
+
 def test_profiles():
     stock=yaml.safe_load((ROOT/"config/west.yml").read_text())["manifest"]
     dya=yaml.safe_load((ROOT/"config/west-dya.yml").read_text())["manifest"]
@@ -190,4 +276,5 @@ if __name__ == "__main__":
     test_accessors()
     test_contract_and_insertion()
     test_donor_scope()
+    test_zephyr35_behavior_labels()
     test_profiles()

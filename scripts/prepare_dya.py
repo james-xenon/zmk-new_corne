@@ -177,6 +177,76 @@ def snapshot(base):
         paths[rel] = digest(f.read_bytes())
     return paths
 
+
+def adapt_behavior_aliases(base, fast, audit):
+    """Provide real first devicetree labels on Zephyr 3.5.
+
+    The old generator already has node.labels in original order.
+    Add a private constant for each node directly below /behaviors.
+    Do not infer labels from node names or discard aliases.
+    """
+    generator = base / "zephyr/scripts/dts/gen_defines.py"
+    alias_source = fast / "src/behavior_alias.c"
+    old_gen = generator.read_bytes()
+    old_alias = alias_source.read_bytes()
+    gen = old_gen.decode("utf-8")
+    alias = old_alias.decode("utf-8")
+    anchor = '    idents.extend(f"N_NODELABEL_{str2ident(label)}" for label in node.labels)\n'
+    require(gen.count(anchor) == 1, "Zephyr 3.5 node label generator anchor changed")
+    require("CORNE_DYA_FIRST_LABEL" not in gen and "CORNE_DYA_FIRST_LABEL" not in alias,
+            "DYA node label compatibility already installed")
+    extra = (
+        '    # CORNE_DYA_FIRST_LABEL: actual first label, not node name.\n'
+        '    if node.parent is not None and node.parent.path == "/behaviors":\n'
+        '        first_label = node.labels[0] if node.labels else None\n'
+        '        first_value = chr(34) + escape(first_label) + chr(34) if first_label is not None else "NULL"\n'
+        '        out_dt_define(node.z_path_id + "_CORNE_DYA_FIRST_LABEL", first_value)\n'
+    )
+    new_gen = gen.replace(anchor, anchor + extra, 1)
+    compile(new_gen, str(generator), "exec")
+
+    # Read the whole original multiline macro, not a guessed single line.
+    pattern = r"(?m)^#define[ \t]+FK_ALIAS_FIRST_LABEL_OR_NULL\(node_id\)[^\n]*"
+    matches = list(re.finditer(pattern, alias))
+    require(len(matches) == 1, "Fast Keymap alias macro anchor changed")
+    start = matches[0].start()
+    end = matches[0].end()
+    while alias[start:end].rstrip().endswith("\\"):
+        require(end < len(alias) and alias[end] == "\n", "Malformed alias macro")
+        next_end = alias.find("\n", end + 1)
+        end = len(alias) if next_end < 0 else next_end
+    old_macro = alias[start:end]
+    for token in ("COND_CODE_0", "DT_FOREACH_NODELABEL", "GET_ARG_N",
+                  "DT_NODELABEL_STRING_ARRAY_ENTRY_INTERNAL"):
+        require(token in old_macro, "Unexpected original Fast Keymap alias macro: " + token)
+    require("DT_CAT" not in old_macro, "Unexpected previous alias compatibility")
+    replacement = (
+        "/* CORNE_DYA_FIRST_LABEL: generated from the actual DTS labels. */\n"
+        "#define FK_ALIAS_FIRST_LABEL_OR_NULL(node_id) DT_CAT(node_id, _CORNE_DYA_FIRST_LABEL)"
+    )
+    new_alias = alias[:start] + replacement + alias[end:]
+    require("DT_FOREACH_NODELABEL" not in new_alias,
+            "Additional modern label macro use needs review")
+    # Save the exact dependency diff before installing, in the existing audit.
+    import difflib
+    review = ""
+    for before, after, name in (
+        (gen, new_gen, "zephyr/scripts/dts/gen_defines.py"),
+        (alias, new_alias, "fast-keymap/src/behavior_alias.c"),
+    ):
+        review += "".join(difflib.unified_diff(
+            before.splitlines(keepends=True), after.splitlines(keepends=True),
+            fromfile="a/" + name, tofile="b/" + name))
+    (audit/"zephyr35-fast-keymap-labels.patch").write_text(review, encoding="utf-8")
+    generator.write_bytes(new_gen.encode("utf-8"))
+    alias_source.write_bytes(new_alias.encode("utf-8"))
+    return {
+        "generator_before": digest(old_gen),
+        "generator_after": digest(generator.read_bytes()),
+        "alias_before": digest(old_alias),
+        "alias_after": digest(alias_source.read_bytes()),
+    }
+
 def prepare(base, audit, ref):
     zmk = base/"zmk"
     fast = base/"modules/zmk-feature-fast-keymap"
@@ -211,6 +281,8 @@ def prepare(base, audit, ref):
                 "Fast Keymap module schema differs from installed DYA client")
         report.update(zmk=stock, messages=MESSAGES_SHA, fast_keymap=fast_sha,
                       fast_keymap_proto_sha256=digest(schemas[0].read_bytes()))
+        save()
+        report["zephyr35_fast_keymap_labels"] = adapt_behavior_aliases(base, fast, audit)
         save()
         protected = snapshot(base)
         # Fetch only the narrow protocol donor; never checkout a different ZMK.

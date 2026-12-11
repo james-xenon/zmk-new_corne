@@ -1,4 +1,4 @@
-name: Build Corne V16.1 (stock / DYA candidate)
+name: Build Corne V16.2 (stock / DYA candidate)
 
 on:
   workflow_dispatch:
@@ -377,9 +377,45 @@ jobs:
             grep -Fxq "$option" "$BUILD_DIR/zephyr/.config"
           done
           grep -Fq 'fast_keymap' "$BUILD_DIR/zephyr/zephyr.map"
+          grep -Eq '^#define DT_N_S_behaviors_S_key_press_CORNE_DYA_FIRST_LABEL[[:space:]]+"kp"$' "$BUILD_DIR/zephyr/include/generated/devicetree_generated.h"
           test -s "$BUILD_DIR/zephyr/zmk.uf2"
           echo "DYA candidate passed build/config checks (not hardware tested)" > "$BUILD_DIR-dya-audit/build-status.txt"
           cp "$BUILD_DIR/zephyr/.config" "$BUILD_DIR-dya-audit/kconfig.txt"
+
+      - name: Collect DYA compatibility source evidence
+        if: ${{ !cancelled() && matrix.profile == 'dya' }}
+        shell: sh -e {0}
+        env:
+          BASE_DIR: ${{ env.base_dir }}
+          BUILD_DIR: ${{ env.build_dir }}
+        run: |
+          set -eu
+          audit="$BUILD_DIR-dya-audit/source-evidence"
+          mkdir -p "$audit/fast-keymap" "$audit/zephyr" "$audit/zmk"
+          fast="$BASE_DIR/modules/zmk-feature-fast-keymap"
+          for rel in src include CMakeLists.txt Kconfig zephyr proto; do
+            if [ -e "$fast/$rel" ]; then
+              cp -R "$fast/$rel" "$audit/fast-keymap/"
+            fi
+          done
+          for rel in scripts/dts/gen_defines.py include/zephyr/devicetree.h; do
+            if [ -f "$BASE_DIR/zephyr/$rel" ]; then
+              mkdir -p "$audit/zephyr/$(dirname "$rel")"
+              cp "$BASE_DIR/zephyr/$rel" "$audit/zephyr/$rel"
+            fi
+          done
+          for rel in app/src/keymap.c app/include/zmk/keymap.h app/src/studio app/include/zmk/studio; do
+            if [ -e "$BASE_DIR/zmk/$rel" ]; then
+              mkdir -p "$audit/zmk/$(dirname "$rel")"
+              cp -R "$BASE_DIR/zmk/$rel" "$audit/zmk/$rel"
+            fi
+          done
+          for rel in .config zephyr.dts include/generated/devicetree_generated.h; do
+            if [ -f "$BUILD_DIR/zephyr/$rel" ]; then
+              mkdir -p "$audit/generated/$(dirname "$rel")"
+              cp "$BUILD_DIR/zephyr/$rel" "$audit/generated/$rel"
+            fi
+          done
 
       - name: Archive DYA build audit
         if: ${{ always() && matrix.profile == 'dya' }}
