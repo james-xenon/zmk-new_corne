@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Experimental central-only backport for the exact DYA client contract."""
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+MESSAGES_SHA = "89b81d2e587fce807b668dff2a6967a40beef421"
+RPC_BRANCH = "v0.3+custom-studio-protocol"
+FAST_PREFIX = "575411d"
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+def git(directory, *args, binary=False):
+    value = subprocess.check_output(["git", "-C", str(directory), *args])
+    return value if binary else value.decode("utf-8").strip()
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+def proto_contract(text):
+    # The vendored contract has only top-level messages/enums, oneofs,
+    # primitive fields and repeated fields. Reject anything unrecognized.
+    text = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+    pattern = r'"[^"]*"|[A-Za-z_][A-Za-z_0-9.]*|-?\d+|[{};=]'
+    require(not re.sub(pattern + r"|\s+", "", text),
+            "Unsupported protobuf token")
+    tokens = re.findall(pattern, text)
+    scope, stmt, result = [], [], []
+    for tok in tokens:
+        if tok == "{":
+            require(len(stmt) == 2 and stmt[0] in ("message", "enum", "oneof"),
+                    "Unsupported protobuf block: " + " ".join(stmt))
+            scope.append(tuple(stmt))
+            result.append(("block", tuple(scope)))
+            stmt = []
+        elif tok == "}":
+            require(scope and not stmt, "Malformed protobuf block")
+            scope.pop()
+        elif tok == ";":
+            require(bool(stmt), "Empty protobuf declaration")
+            result.append(("field", tuple(scope), tuple(stmt)))
+            stmt = []
+        else:
+            stmt.append(tok)
+    require(not scope and not stmt, "Incomplete protobuf declaration")
+    return sorted(result)
+
+def studio_path(name):
+    return (name.startswith(("app/src/studio/", "app/include/zmk/studio/"))
+            or (name.startswith("app/include/linker/") and
+                re.search(r"studio|rpc", Path(name).name, re.I))
+            or name == "app/CMakeLists.txt")
+
+def insert_accessors(zmk):
+    c = zmk / "app/src/keymap.c"
+    h = zmk / "app/include/zmk/keymap.h"
+    source, header = c.read_bytes(), h.read_bytes()
+    # There are two tentative definitions of the pending array in v0.3.0.
+    # Match the FIRST definition with the setter that follows it.
+    anchor = (b"static uint8_t zmk_keymap_layer_pending_changes"
+              b"[ZMK_KEYMAP_LAYERS_LEN][PENDING_ARRAY_SIZE];\n\n"
+              b"int zmk_keymap_set_layer_binding_at_idx(")
+    require(source.count(anchor) == 1, "Stock keymap pending/setter anchor changed")
+    require(b"KEYMAP_VAR(zmk_stock_keymap, const, 0)" in source, "Stock keymap unavailable")
+    require(b"zmk_keymap_layer_binding_at_idx_is_pending" not in source and
+            b"zmk_stock_keymap_get_layer_binding_at_idx" not in source,
+            "Read accessor already exists; review before applying")
+    implementation = (ROOT / "dya/keymap_read_accessors.inc").read_bytes()
+    header_anchor = b"int zmk_keymap_set_layer_binding_at_idx("
+    require(header.count(header_anchor) == 1, "Stock keymap header anchor changed")
+    decl = (b"#if IS_ENABLED(CONFIG_ZMK_KEYMAP_SETTINGS_STORAGE)\n"
+            b"int zmk_keymap_layer_binding_at_idx_is_pending(zmk_keymap_layer_id_t layer_id, uint16_t binding_idx);\n"
+            b"const struct zmk_behavior_binding *zmk_stock_keymap_get_layer_binding_at_idx("
+            b"zmk_keymap_layer_id_t layer_id, uint16_t binding_idx);\n"
+            b"#endif\n")
+    c.write_bytes(source.replace(anchor, anchor.replace(b"\n\nint ", implementation+b"\nint "), 1))
+    h.write_bytes(header.replace(header_anchor, decl+header_anchor, 1))
+
+def snapshot(base):
+    # All code that the backport must NOT change, including untracked V15
+    # replacements. The scoped Studio files and two read accessors are the
+    # only exemptions in the stock app tree.
+    paths = {}
+    for f in (base/"zmk/app").rglob("*"):
+        if not f.is_file():
+            continue
+        rel = f.relative_to(base/"zmk").as_posix()
+        if studio_path(rel) or rel in ("app/src/keymap.c", "app/include/zmk/keymap.h"):
+            continue
+        paths[rel] = digest(f.read_bytes())
+    return paths
+
+def prepare(base, audit, ref):
+    zmk = base/"zmk"
+    fast = base/"modules/zmk-feature-fast-keymap"
+    messages = base/"modules/msgs/zmk-studio-messages"
+    audit.mkdir(parents=True, exist_ok=True)
+    report = {"status": "preparing", "rpc_ref": ref, "fast_keymap_ref": FAST_PREFIX}
+    def save():
+        (audit/"dya-dependencies.json").write_text(json.dumps(report, indent=2)+"\n")
+    save()
+    try:
+        require(ref == RPC_BRANCH or re.fullmatch(r"[0-9a-f]{40}", ref),
+                "Use the audited narrow branch or an exact 40-character commit")
+        stock = git(zmk, "rev-parse", "HEAD")
+        require(stock == git(zmk, "rev-parse", "refs/tags/v0.3.0^{commit}"),
+                "DYA must use stock ZMK v0.3.0")
+        require(git(messages, "rev-parse", "HEAD") == MESSAGES_SHA,
+                "Custom Studio message dependency was not resolved at pinned commit")
+        # West fetches main only as a carrier. The client references a fixed
+        # commit; do not substitute main if that commit is unavailable.
+        try:
+            fast_sha = git(fast, "rev-parse", "--verify", FAST_PREFIX+"^{commit}")
+        except subprocess.CalledProcessError:
+            git(fast, "fetch", "--no-tags",
+                "https://github.com/cormoran/zmk-feature-fast-keymap.git", "refs/pull/5/head")
+            fast_sha = git(fast, "rev-parse", "--verify", FAST_PREFIX+"^{commit}")
+        require(fast_sha.startswith(FAST_PREFIX), "Unexpected Fast Keymap commit")
+        git(fast, "checkout", "--detach", fast_sha)
+        schemas = list(fast.rglob("fast_keymap.proto"))
+        require(len(schemas) == 1, "Ambiguous Fast Keymap schema")
+        expected = (ROOT/"dya/fast_keymap_client.proto").read_text()
+        require(proto_contract(schemas[0].read_text()) == proto_contract(expected),
+                "Fast Keymap module schema differs from installed DYA client")
+        report.update(zmk=stock, messages=MESSAGES_SHA, fast_keymap=fast_sha,
+                      fast_keymap_proto_sha256=digest(schemas[0].read_bytes()))
+        save()
+        protected = snapshot(base)
+        # Fetch only the narrow protocol donor; never checkout a different ZMK.
+        git(zmk, "fetch", "--no-tags", "https://github.com/cormoran/zmk.git", ref)
+        donor = git(zmk, "rev-parse", "FETCH_HEAD")
+        if ref != RPC_BRANCH:
+            require(donor == ref, "Donor did not resolve to requested commit")
+        report["rpc_donor"] = donor
+        changed = git(zmk, "diff", "--no-renames", "--name-only", "-z", stock, donor, "--", "app").split("\0")
+        changed = [n for n in changed if n]
+        report["donor_changed_paths"] = changed
+        paths = [n for n in changed if studio_path(n)]
+        # Only Studio code and a reviewed CMake change may be borrowed.
+        other = [n for n in changed if n not in paths and n != "app/west.yml"
+                 and not n.startswith("app/tests/")]
+        report["unported_paths"] = other
+        save()
+        require(not other, "Donor has unrelated app changes; refusing to import: " + ", ".join(other))
+        require("app/CMakeLists.txt" in paths and any(n.startswith("app/src/studio/") for n in paths),
+                "Expected custom RPC source changes not found")
+        cmake_old = git(zmk, "show", stock+":app/CMakeLists.txt", binary=True)
+        cmake_new = git(zmk, "show", donor+":app/CMakeLists.txt", binary=True)
+        # The donor must only add custom.proto to the existing generator
+        # (and optionally its APPEND_PATH setting). Do not import build flags.
+        import difflib
+        cmake_diff = list(difflib.unified_diff(cmake_old.decode().splitlines(),
+                                             cmake_new.decode().splitlines()))
+        edits = [l[1:].strip() for l in cmake_diff if l[:1] in ("+","-")
+                 and not l.startswith(("+++","---")) and l[1:].strip()
+                 and not l[1:].lstrip().startswith("#")]
+        require(sorted(edits) == sorted([
+                    "set(NANOPB_GENERATE_CPP_APPEND_PATH TRUE)",
+                    "${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}/proto/zmk/custom.proto",
+                ]),
+                "Unexpected donor CMake edits; manual review required")
+        # Git diff on exact paths, applied onto the V15-patched tree. No
+        # merge, no fuzzy patch, no replacement of power source files.
+        patch = git(zmk, "diff", "--no-renames", "--binary", stock, donor, "--", *paths, binary=True)
+        require(bool(patch), "Empty custom RPC patch")
+        (audit/"studio-backport.patch").write_bytes(patch)
+        for args in [("apply","--check","-"), ("apply","-")]:
+            subprocess.run(["git","-C",str(zmk),*args], input=patch, check=True)
+        require(b"src/corne_battery_percent/battery_percent.c" in (zmk/"app/CMakeLists.txt").read_bytes(),
+                "V15 battery target was lost")
+        # Verify original keymap before adding only the two read-only getters.
+        for rel in ("app/src/keymap.c", "app/include/zmk/keymap.h"):
+            require((zmk/rel).read_bytes() == git(zmk,"show",stock+":"+rel,binary=True),
+                    "Stock keymap is already modified: "+rel)
+        insert_accessors(zmk)
+        require(snapshot(base) == protected, "Protected V15 core source changed")
+        # Candidate-specific configuration is applied only to isolated
+        # central config; workflow passes DYA flags on CMake command line.
+        report["protected_app_files"] = len(protected)
+        report["status"] = "prepared_not_compiled"
+        save()
+        print("DYA Custom RPC prepared with matching client schema; full ARM build required")
+    except Exception as error:
+        report["status"] = "failed"
+        report["error"] = str(error)
+        save()
+        raise
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--base", required=True, type=Path)
+    parser.add_argument("--audit", required=True, type=Path)
+    parser.add_argument("--rpc-ref", default=RPC_BRANCH)
+    args = parser.parse_args()
+    prepare(args.base, args.audit, args.rpc_ref)

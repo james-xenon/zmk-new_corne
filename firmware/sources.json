@@ -1,0 +1,30 @@
+{
+  "patches/rgb_underglow.c": {
+    "parts": [
+      "firmware/rgb/00_state_and_helpers.inc",
+      "firmware/rgb/10_effects.inc",
+      "firmware/rgb/20_renderer_and_rail.inc",
+      "firmware/rgb/30_settings_and_api.inc"
+    ],
+    "v15_sha256": "f11e320ec04b053f6825c9bec307d6d7a714da20f3c82485e305adc6d31d7303"
+  },
+  "patches/ws2812_widget.c": {
+    "parts": [
+      "firmware/widget/00_config_state.inc",
+      "firmware/widget/10_render_and_settings.inc",
+      "firmware/widget/20_rail_and_static_sync.inc",
+      "firmware/widget/30_indication_and_activity.inc",
+      "firmware/widget/40_layer_events.inc",
+      "firmware/widget/50_battery_and_init.inc"
+    ],
+    "v15_sha256": "b3fe1da30d00b387aee0feaa2684a965dd43256e0f51a43200057f7d19e5bf1c"
+  },
+  "patches/activity_v8.c": {
+    "parts": [
+      "firmware/activity/00_state_and_events.inc",
+      "firmware/activity/10_sleep_state_machine.inc",
+      "firmware/activity/20_entrypoints.inc"
+    ],
+    "v15_sha256": "58965126689f100e031c3483779dfc67b4e0d57d708d9fffe25c374f7c0f262a"
+  }
+}

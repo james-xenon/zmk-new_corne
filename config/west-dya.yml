@@ -1,0 +1,34 @@
+manifest:
+  remotes:
+    - name: zmkfirmware
+      url-base: https://github.com/zmkfirmware
+    - name: james-xenon
+      url-base: https://github.com/james-xenon
+
+  projects:
+    # This explicit project overrides the imported Studio messages project.
+    - name: zmk-studio-messages
+      url: https://github.com/cormoran/zmk-studio-messages
+      revision: 89b81d2e587fce807b668dff2a6967a40beef421
+      path: modules/msgs/zmk-studio-messages
+
+    # Fetch carrier only. prepare_dya.py checks out the client's exact
+    # referenced commit (575411d), and verifies the protobuf contract.
+    - name: zmk-feature-fast-keymap
+      url: https://github.com/cormoran/zmk-feature-fast-keymap
+      revision: main
+      path: modules/zmk-feature-fast-keymap
+
+    - name: zmk
+      remote: zmkfirmware
+      revision: v0.3.0
+      import: app/west.yml
+
+    # Pin the exact widget revision validated by the power patch.
+    # Do not track main here: text patches must build against deterministic source.
+    - name: zmk-ws2812-driver
+      remote: james-xenon
+      revision: a8674a9
+
+  self:
+    path: config

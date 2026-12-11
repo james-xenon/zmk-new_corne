@@ -1,7 +1,19 @@
-name: Build ZMK firmware (RGB16)
+name: Build Corne V16 (stock / DYA candidate)
 
 on:
   workflow_dispatch:
+    inputs:
+      profile:
+        description: "stock = V15-equivalent refactor; dya = experimental Fast Keymap central"
+        type: choice
+        options:
+          - stock
+          - dya
+        default: stock
+      dya_rpc_ref:
+        description: "DYA narrow protocol branch or audited 40-character SHA"
+        type: string
+        default: "v0.3+custom-studio-protocol"
   push:
     paths-ignore:
       - "keymap-drawer/**"
@@ -17,10 +29,32 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Fetch Build Matrix
+      - name: Host regression tests
         run: |
-          echo "build_matrix=$(yq -oj -I0 'build.yaml')" >> "$GITHUB_ENV"
-          yq -oj "build.yaml"
+          set -eu
+          python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2'
+          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py; do
+            python3 "$test"
+          done
+
+      - name: Fetch Build Matrix
+        env:
+          PROFILE: ${{ inputs.profile || 'stock' }}
+        run: |
+          set -eu
+          matrix=$(yq -oj -I0 'build.yaml')
+          if [ "$PROFILE" = dya ]; then
+            flags=$(grep '^CONFIG_' dya/studio.conf | sed 's/^/-D/' | paste -sd ' ' -)
+            matrix=$(printf '%s' "$matrix" | jq -c --arg flags "$flags" '
+              {include: [.include[] | select(.shield == "eyelash_corne_left" or .shield == "eyelash_corne_right")
+                | . + {profile: (if .shield == "eyelash_corne_left" then "dya" else "stock" end),
+                        "artifact-name": (.["artifact-name"] + "-v16-dya-test")}
+                | if .profile == "dya" then .["cmake-args"] += (" " + $flags) else . end]}')
+          else
+            matrix=$(printf '%s' "$matrix" | jq -c '{include: [.include[] | . + {profile:"stock"}]}')
+          fi
+          echo "build_matrix=$matrix" >> "$GITHUB_ENV"
+          printf '%s\n' "$matrix"
 
   build:
     runs-on: ubuntu-latest
@@ -74,11 +108,19 @@ jobs:
             cp -R config/* "${{ env.base_dir }}/config/"
           fi
 
+      - name: Select isolated DYA manifest (central candidate only)
+        if: ${{ matrix.profile == 'dya' }}
+        run: |
+          set -eu
+          test "${{ env.base_dir }}" != "${GITHUB_WORKSPACE}"
+          cp config/west-dya.yml "${{ env.base_dir }}/config/west.yml"
+
       - name: Cache west modules
+        if: ${{ matrix.profile == 'stock' }}
         uses: actions/cache@v4
         continue-on-error: true
         env:
-          cache_name: cache-zephyr-${{ env.zephyr_version }}-modules-rgb16
+          cache_name: cache-zephyr-${{ env.zephyr_version }}-modules-corne-v16-stock
         with:
           path: |
             ${{ env.base_dir }}/modules/
@@ -89,8 +131,6 @@ jobs:
           key: ${{ runner.os }}-build-${{ env.cache_name }}-${{ hashFiles('**/west.yml', '**/build.yaml', '**/*.conf', 'patches/rgb_underglow.c', 'patches/patch_qdec_sample_fifo.py', 'patches/patch_zmk_sensor_fifo.py', 'patches/patch_firmware_power.py', 'patches/ws2812_widget.c', 'patches/patch_right_ext_power_pm.py', 'patches/ext_power_generic.c', 'patches/patch_battery_soc.py', 'patches/battery_reporting.c', 'patches/battery-percent/**', 'patches/patch_activity_sleep_v8.py', 'patches/activity_v8.c', 'patches/behavior_ws2812_activity_sync_v8.c', 'patches/patch_split_v9.py', 'patches/behavior_sleep_source_v9.c', 'patches/patch_sleep_delivery_v10.py', 'patches/behavior_sleep_all_v10.c', 'patches/patch_sleep_battery_v12.py', 'CMakeLists.txt', 'src/power_errata.c') }}
           restore-keys: |
             ${{ runner.os }}-build-${{ env.cache_name }}-
-            ${{ runner.os }}-build-
-            ${{ runner.os }}-
 
       - name: Restore cached dependency sources before West Update
         shell: sh -e {0}
@@ -121,170 +161,23 @@ jobs:
         working-directory: ${{ env.base_dir }}
         run: west update --fetch-opt=--filter=tree:0
 
-      - name: Apply QDEC per-sample FIFO fix (left half only)
-        if: ${{ contains(matrix.shield, 'eyelash_corne_left') }}
+      - name: Apply verified V15 hardware patches
         shell: sh -e {0}
+        env:
+          BASE_DIR: ${{ env.base_dir }}
+          SHIELD: ${{ matrix.shield }}
         run: |
-          set -eu
-          zephyr_dir="${{ env.base_dir }}/zephyr"
-          zmk_dir="${{ env.base_dir }}/zmk"
-          driver_file="$zephyr_dir/drivers/sensor/qdec_nrfx/qdec_nrfx.c"
-          zmk_sensors="$zmk_dir/app/src/sensors.c"
+          python3 "${GITHUB_WORKSPACE}/scripts/compose_firmware.py" --check
+          sh "${GITHUB_WORKSPACE}/scripts/apply_corne_patches.sh"
 
-          test -f "${GITHUB_WORKSPACE}/patches/patch_qdec_sample_fifo.py"
-          test -f "${GITHUB_WORKSPACE}/patches/patch_zmk_sensor_fifo.py"
-          test -f "$driver_file"
-          test -f "$zmk_sensors"
-
-          # Preserve the user's per-sample encoder fix, but only in the left build
-          # where the physical encoder exists.
-          git -C "$zephyr_dir" restore --source=HEAD -- drivers/sensor/qdec_nrfx/qdec_nrfx.c
-          git -C "$zmk_dir" restore --source=HEAD -- app/src/sensors.c
-
-          python3 "${GITHUB_WORKSPACE}/patches/patch_qdec_sample_fifo.py" "$zephyr_dir"
-          python3 "${GITHUB_WORKSPACE}/patches/patch_zmk_sensor_fifo.py" "$zmk_dir"
-
-          grep -Fq 'QDEC_SAMPLE_FIFO_PATCH_V1' "$driver_file"
-          grep -Fq '.sample_inten = true,' "$driver_file"
-          grep -Fq '.reportper_inten = false,' "$driver_file"
-          grep -Fq 'ZMK_SENSOR_TRIGGER_FIFO_PATCH_V1' "$zmk_sensors"
-          grep -Fq 'k_msgq_put(&pending_sensor_indices, &queued_index, K_NO_WAIT)' "$zmk_sensors"
-          echo "Left-half QDEC per-sample FIFO patch verified."
-
-      - name: Apply RGB16 underglow patch
-        if: ${{ contains(matrix.shield, 'eyelash_corne') }}
-        shell: sh -e {0}
+      - name: Prepare experimental DYA Custom RPC and Fast Keymap
+        if: ${{ matrix.profile == 'dya' }}
+        env:
+          DYA_RPC_REF: ${{ inputs.dya_rpc_ref || 'v0.3+custom-studio-protocol' }}
+          BASE_DIR: ${{ env.base_dir }}
+          AUDIT_DIR: ${{ env.build_dir }}-dya-audit
         run: |
-          set -eu
-
-          test -f "${GITHUB_WORKSPACE}/patches/rgb_underglow.c"
-          test -f "${{ env.base_dir }}/zmk/app/src/rgb_underglow.c"
-
-          cp "${GITHUB_WORKSPACE}/patches/rgb_underglow.c" \
-             "${{ env.base_dir }}/zmk/app/src/rgb_underglow.c"
-
-          grep -q "UNDERGLOW_EFFECT_COLUMN_RAINBOW" \
-              "${{ env.base_dir }}/zmk/app/src/rgb_underglow.c"
-          grep -q "UNDERGLOW_EFFECT_MATRIX" \
-              "${{ env.base_dir }}/zmk/app/src/rgb_underglow.c"
-
-          echo "RGB16 patch verification passed."
-
-      - name: Apply SAADC, SPIM3 and WS2812 idle-power fixes
-        if: ${{ contains(matrix.shield, 'eyelash_corne') }}
-        shell: sh -e {0}
-        run: |
-          set -eu
-          zephyr_dir="${{ env.base_dir }}/zephyr"
-          hal_nordic_dir="${{ env.base_dir }}/modules/hal/nordic"
-          widget_module="${{ env.base_dir }}/zmk-ws2812-driver"
-          saadc_file="$zephyr_dir/drivers/adc/adc_nrfx_saadc.c"
-          spim_file="$hal_nordic_dir/nrfx/drivers/src/nrfx_spim.c"
-          widget_file="$widget_module/src/widget.c"
-
-          test -f "${GITHUB_WORKSPACE}/patches/patch_firmware_power.py"
-          test -f "${GITHUB_WORKSPACE}/patches/ws2812_widget.c"
-          test -f "$saadc_file"
-          test -f "$spim_file"
-          test -f "$widget_file"
-
-          # The widget source is intentionally pinned in config/west.yml.
-          # Fail clearly if the manifest and this deterministic patch ever diverge.
-          test "$(git -C "$widget_module" rev-parse --short=7 HEAD)" = "a8674a9"
-
-          # Reset cached dependency sources before applying deterministic patches.
-          git -C "$zephyr_dir" restore --source=HEAD -- drivers/adc/adc_nrfx_saadc.c
-          git -C "$hal_nordic_dir" restore --source=HEAD -- nrfx/drivers/src/nrfx_spim.c
-          git -C "$widget_module" restore --source=HEAD -- src/widget.c
-          rm -f "$saadc_file.before_power_patch.bak" \
-                "$spim_file.before_power_patch.bak" \
-                "$widget_file.before_power_patch.bak"
-
-          python3 "${GITHUB_WORKSPACE}/patches/patch_firmware_power.py" \
-            "$saadc_file" "$spim_file" "$widget_file"
-
-          grep -Fq 'ZMK_SAADC_STOP_CONFIRMED_V3' "$saadc_file"
-          grep -Fq 'ZMK_SPIM3_ANOMALY_195_AFTER_EACH_DISABLE_V1' "$spim_file"
-          grep -Fq 'ZMK_WS2812_IDLE_EXT_POWER_PATCH_V5' "$widget_file"
-          grep -Fq 'CORNE_WS2812_POWER_V8' "$widget_file"
-          grep -Fq 'acquire_widget_strip_locked' "$widget_file"
-          grep -Fq 'release_widget_strip_locked' "$widget_file"
-          grep -Fq 'ZMK_CORNE_RGB_RAIL_ARBITER_V5' "${{ env.base_dir }}/zmk/app/src/rgb_underglow.c"
-          echo "SAADC STOP V3, SPIM3 Anomaly 195 and WS2812 idle-power V5 fixes verified."
-
-      - name: Restore upstream EXT_POWER source (all builds)
-        shell: sh -e {0}
-        run: |
-          set -eu
-          zmk_dir="${{ env.base_dir }}/zmk"
-          git -C "$zmk_dir" restore --source=HEAD -- app/src/ext_power_generic.c
-          git -C "$zmk_dir" diff --exit-code -- app/src/ext_power_generic.c
-
-      - name: Apply Corne EXT_POWER V8 to both halves
-        if: ${{ contains(matrix.shield, 'eyelash_corne') }}
-        shell: sh -e {0}
-        run: |
-          set -eu
-          zmk_dir="${{ env.base_dir }}/zmk"
-          python3 "${GITHUB_WORKSPACE}/patches/patch_right_ext_power_pm.py" "$zmk_dir"
-          cmp "${GITHUB_WORKSPACE}/patches/ext_power_generic.c" "$zmk_dir/app/src/ext_power_generic.c"
-          grep -Fq 'CORNE_EXT_POWER_PM_V8' "$zmk_dir/app/src/ext_power_generic.c"
-          grep -Fq 'CORNE_RGB_BLACK_IDLE_V3' "$zmk_dir/app/src/rgb_underglow.c"
-          echo "Unified EXT_POWER driver installed for this Corne build."
-
-      - name: Apply V13 shared activity and sleep fixes
-        if: ${{ contains(matrix.shield, 'eyelash_corne') }}
-        shell: sh -e {0}
-        run: |
-          set -eu
-          zmk_dir="${{ env.base_dir }}/zmk"
-          widget_module="${{ env.base_dir }}/zmk-ws2812-driver"
-          git -C "$zmk_dir" restore --source=HEAD -- app/src/activity.c
-          git -C "$widget_module" restore --source=HEAD -- src/behaviors/behavior_ws2812_activity_sync.c
-          python3 "${GITHUB_WORKSPACE}/patches/patch_activity_sleep_v8.py" "$zmk_dir" "$widget_module"
-          cmp "${GITHUB_WORKSPACE}/patches/activity_v8.c" "$zmk_dir/app/src/activity.c"
-          cmp "${GITHUB_WORKSPACE}/patches/behavior_ws2812_activity_sync_v8.c" "$widget_module/src/behaviors/behavior_ws2812_activity_sync.c"
-          grep -Fq 'CORNE_ACTIVITY_SLEEP_V8' "$zmk_dir/app/src/activity.c"
-          grep -Fq 'CORNE_REMOTE_ACTIVITY_V8' "$widget_module/src/behaviors/behavior_ws2812_activity_sync.c"
-
-      - name: Apply V11 split and battery index fixes, V13 sleep commands
-        if: ${{ contains(matrix.shield, 'eyelash_corne') }}
-        shell: sh -e {0}
-        run: |
-          set -eu
-          zmk_dir="${{ env.base_dir }}/zmk"
-          widget_module="${{ env.base_dir }}/zmk-ws2812-driver"
-          git -C "$zmk_dir" restore --source=HEAD -- app/src/split/bluetooth/central.c app/src/split/central.c app/src/split/peripheral.c
-          git -C "$widget_module" restore --source=HEAD -- src/behavior_sleep_source.c src/behavior_sleep_all.c
-          python3 "${GITHUB_WORKSPACE}/patches/patch_split_v9.py" "$zmk_dir" "$widget_module"
-          python3 "${GITHUB_WORKSPACE}/patches/patch_sleep_delivery_v10.py" "$zmk_dir" "$widget_module"
-          cmp "${GITHUB_WORKSPACE}/patches/behavior_sleep_all_v10.c" "$widget_module/src/behavior_sleep_all.c"
-          grep -Fq 'CORNE_SLEEP_TX_STATUS_V10' "$zmk_dir/app/src/split/bluetooth/central.c"
-          grep -Fq 'CORNE_SLEEP_LINK_V11' "$zmk_dir/app/src/split/bluetooth/central.c"
-          grep -Fq 'CORNE_SPLIT_BATTERY_SOURCE_V11' "$zmk_dir/app/src/split/bluetooth/central.c"
-          grep -Fq 'CORNE_SPLIT_BATTERY_BOUNDS_V11' "$zmk_dir/app/src/split/central.c"
-          grep -Fq 'CORNE_SLEEP_ALL_V13' "$widget_module/src/behavior_sleep_all.c"
-          cmp "${GITHUB_WORKSPACE}/patches/behavior_sleep_source_v9.c" "$widget_module/src/behavior_sleep_source.c"
-          grep -Fq 'CORNE_RECONNECT_SNAPSHOT_V9' "$zmk_dir/app/src/split/bluetooth/central.c"
-          grep -Fq 'CORNE_SPLIT_RETURN_V9' "$zmk_dir/app/src/split/peripheral.c"
-
-      - name: Apply Corne battery-percent V12 and shared V13 matrix wake guard
-        if: ${{ contains(matrix.shield, 'eyelash_corne') }}
-        shell: sh -e {0}
-        run: |
-          set -eu
-          zmk_dir="${{ env.base_dir }}/zmk"
-          git -C "$zmk_dir" restore --source=HEAD -- app/src/battery.c app/CMakeLists.txt
-          git -C "$zmk_dir" restore --source=HEAD -- app/module/drivers/kscan/kscan_gpio_matrix.c app/module/drivers/sensor/battery/battery_nrf_vddh.c
-          python3 "${GITHUB_WORKSPACE}/patches/patch_sleep_battery_v12.py" "$zmk_dir"
-          python3 "${GITHUB_WORKSPACE}/patches/patch_battery_soc.py" "$zmk_dir"
-          cmp "${GITHUB_WORKSPACE}/patches/battery_reporting.c" "$zmk_dir/app/src/battery.c"
-          grep -Fq 'CORNE_BATTERY_PERCENT_V12' "$zmk_dir/app/src/battery.c"
-          grep -Fqx 'target_sources_ifdef(CONFIG_ZMK_BATTERY_REPORTING app PRIVATE src/corne_battery_percent/battery_percent.c)' "$zmk_dir/app/CMakeLists.txt"
-          for file in battery_percent.c battery_percent.h LICENSE; do
-            cmp "${GITHUB_WORKSPACE}/patches/battery-percent/$file" "$zmk_dir/app/src/corne_battery_percent/$file"
-          done
-          echo "Vendored battery-percent V12 installed."
+          python3 "${GITHUB_WORKSPACE}/scripts/prepare_dya.py" --base "$BASE_DIR" --audit "$AUDIT_DIR" --rpc-ref "$DYA_RPC_REF"
 
       - name: West Zephyr export
         working-directory: ${{ env.base_dir }}
@@ -473,6 +366,29 @@ jobs:
             echo "No Devicetree output"
           fi
 
+      - name: Verify DYA candidate compiled with all required options
+        if: ${{ success() && matrix.profile == 'dya' }}
+        shell: sh -e {0}
+        env:
+          BUILD_DIR: ${{ env.build_dir }}
+        run: |
+          set -eu
+          for option in CONFIG_ZMK_FAST_KEYMAP=y CONFIG_ZMK_FAST_KEYMAP_STUDIO_RPC=y CONFIG_ZMK_FAST_KEYMAP_DEFAULT_LAYER=y CONFIG_ZMK_STUDIO_RPC_RX_BUF_SIZE=512 CONFIG_ZMK_STUDIO_RPC_CUSTOM_SUBSYSTEM_REQUEST_PAYLOAD_MAX_BYTES=192 CONFIG_ZMK_KEYMAP_SETTINGS_STORAGE=y CONFIG_ZMK_KEYMAP_LAYER_NAME_MAX_LEN=32 CONFIG_ZMK_STUDIO_TRANSPORT_BLE=y CONFIG_ZMK_STUDIO_TRANSPORT_UART=y; do
+            grep -Fxq "$option" "$BUILD_DIR/zephyr/.config"
+          done
+          grep -Fq 'fast_keymap' "$BUILD_DIR/zephyr/zephyr.map"
+          test -s "$BUILD_DIR/zephyr/zmk.uf2"
+          echo "DYA candidate passed build/config checks (not hardware tested)" > "$BUILD_DIR-dya-audit/build-status.txt"
+          cp "$BUILD_DIR/zephyr/.config" "$BUILD_DIR-dya-audit/kconfig.txt"
+
+      - name: Archive DYA build audit
+        if: ${{ always() && matrix.profile == 'dya' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dya-audit-v16
+          path: ${{ env.build_dir }}-dya-audit
+          if-no-files-found: warn
+
       - name: Rename artifacts
         shell: sh -x {0}
         run: |
@@ -490,6 +406,7 @@ jobs:
         with:
           name: artifact-${{ env.artifact_name }}
           path: ${{ env.build_dir }}/artifacts
+          if-no-files-found: error
 
   merge:
     runs-on: ubuntu-latest
@@ -499,6 +416,6 @@ jobs:
       - name: Merge Artifacts
         uses: actions/upload-artifact/merge@v4
         with:
-          name: firmware
+          name: ${{ inputs.profile == 'dya' && 'firmware-v16-dya-test' || 'firmware' }}
           pattern: artifact-*
           delete-merged: true
