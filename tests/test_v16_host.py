@@ -22,8 +22,14 @@ def test_original_sources():
         for name, expected in original.items():
             if name == ".github/workflows/build.yml":
                 continue
+            if name == ".gitignore":
+                current = (ROOT/name).read_bytes()
+                assert current.count(b"/zmk/") == 1
+                original_ignore = current.replace(b"/zmk/", b"zmk/", 1)
+                assert hashlib.sha256(original_ignore).hexdigest() == expected, name
+                continue
             assert hashlib.sha256((ROOT/name).read_bytes()).hexdigest() == expected, name
-        print("PASS: V16 release baseline compared to every original V15 file")
+        print("PASS: V15 baseline verified (only workflow and root-scoped Git ignore differ)")
     subprocess.run(["python3",str(ROOT/"scripts/compose_firmware.py"),"--check"],check=True)
     subprocess.run(["sh","-n",str(ROOT/"scripts/apply_corne_patches.sh")],check=True)
     print("PASS: generated sources equal ordered fragments; patch pipeline shell syntax valid")

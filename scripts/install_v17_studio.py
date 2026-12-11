@@ -11,6 +11,23 @@ ROOT=Path(__file__).resolve().parents[1]
 SRC=ROOT/"dya/v17"
 def require(ok,message):
     if not ok: raise RuntimeError(message)
+# Explicit inventory: never silently accept missing protobuf files.
+REQUIRED_SCHEMAS = (
+    "zmk/runtime_sensor_rotate/runtime_sensor_rotate.proto",
+    "zmk/runtime_sensor_rotate/runtime_sensor_rotate.options",
+    "zmk/ble_management/ble_management.proto",
+    "zmk/ble_management/ble_management.options",
+)
+def schema_files():
+    result = []
+    for name in REQUIRED_SCHEMAS:
+        path = SRC / "proto" / name
+        require(path.is_file() and path.stat().st_size > 0,
+                "Missing V17 schema: " + str(path.relative_to(ROOT)) +
+                ". Check .gitignore and commit the file before pushing.")
+        result.append(path)
+    return result
+
 def once(s,old,new):
     require(s.count(old)==1,"V17 anchor changed: "+old[:100])
     return s.replace(old,new,1)
@@ -67,6 +84,7 @@ def patch_split_getter(source):
         "bool corne_split_peer_connected(void) {\n"
         "    return peripherals[0].state == PERIPHERAL_SLOT_STATE_CONNECTED;\n}\n")
 def install(base,audit,stock):
+    schemas = schema_files()
     zmk=base/"zmk"
     messages=base/"modules/msgs/zmk-studio-messages"
     # Existing install already checked all other V15 source hashes. Here
@@ -110,8 +128,7 @@ def install(base,audit,stock):
     header=zmk/"app/include/zmk/studio/corne_studio_v17.h"
     require(not header.exists(),"Existing V17 header")
     edits[header]=(SRC/header.name).read_bytes()
-    for f in sorted((SRC/"proto").rglob("*")):
-        if not f.is_file(): continue
+    for f in schemas:
         path=messages/"proto"/f.relative_to(SRC/"proto")
         require(not path.exists(),"Existing extension schema: "+str(path))
         edits[path]=f.read_bytes()

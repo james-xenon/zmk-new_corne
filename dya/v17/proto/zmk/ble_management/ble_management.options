@@ -1,0 +1,5 @@
+zmk.ble_management.GetProfilesResponse.profiles max_count:16
+zmk.ble_management.ProfileInfo.name max_size:32
+zmk.ble_management.ProfileInfo.address max_size:32
+zmk.ble_management.SetProfileNameRequest.name max_size:32
+zmk.ble_management.ErrorResponse.message max_size:96

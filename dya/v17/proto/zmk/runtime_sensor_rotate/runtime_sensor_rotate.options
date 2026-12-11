@@ -1,0 +1,4 @@
+cormoran.rsr.GetAllLayerBindingsResponse.bindings max_count:32
+cormoran.rsr.GetSensorsResponse.sensors max_count:1
+cormoran.rsr.SensorInfo.name max_size:32
+cormoran.rsr.ErrorResponse.message max_size:96

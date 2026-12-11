@@ -18,6 +18,13 @@ def load_install():
     spec=importlib.util.spec_from_file_location("install_v17_studio",ROOT/"scripts/install_v17_studio.py")
     mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod);return mod
 def test_rpc():
+    mod=load_install()
+    schemas=mod.schema_files()
+    if (ROOT/".git").exists():
+        for schema in schemas:
+            subprocess.run(["git","-C",str(ROOT),"ls-files","--error-unmatch",
+                            "--",schema.relative_to(ROOT).as_posix()],
+                           check=True,capture_output=True,text=True)
     with tempfile.TemporaryDirectory() as tmp:
         t=Path(tmp)
         for header in ("zephyr/kernel.h","zephyr/device.h","zephyr/devicetree.h",
@@ -27,7 +34,7 @@ def test_rpc():
                        "zmk/endpoints.h","zmk/ble.h","pb_decode.h","pb_encode.h"):
             put(t/header,'#include "host_api.h"\n')
         put(t/"zmk/studio/corne_studio_v17.h",(SRC/"corne_studio_v17.h").read_text())
-        for p in (SRC/"proto").rglob("*.proto"):
+        for p in (p for p in schemas if p.suffix==".proto"):
             text=make_header(p.read_text(),p.with_suffix(".options").read_text())
             put(t/"proto"/p.relative_to(SRC/"proto").with_suffix(".pb.h"),text)
         for name in ("encoder","ble"):
@@ -122,5 +129,48 @@ def test_matrix():
             if "run" in s:
                 subprocess.run(["sh","-n"],input=re.sub(r"\$\{\{.*?\}\}","stub",s["run"]),text=True,check=True)
     print("PASS: automatic four-UF2 matrix, no user-facing profile choice, workflow syntax")
+
+def test_git_schema_checkout():
+    mod=load_install()
+    schemas=mod.schema_files()
+    with tempfile.TemporaryDirectory() as tmp:
+        source=Path(tmp)/"source"
+        source.mkdir()
+        (source/".gitignore").write_bytes((ROOT/".gitignore").read_bytes())
+        for schema in schemas:
+            dest=source/schema.relative_to(ROOT)
+            dest.parent.mkdir(parents=True,exist_ok=True)
+            dest.write_bytes(schema.read_bytes())
+        put(source/"zmk/should_not_be_tracked.txt","dependency checkout\n")
+        subprocess.run(["git","init","-q",str(source)],check=True)
+        subprocess.run(["git","-C",str(source),"add","--all"],check=True)
+        tracked=set(subprocess.check_output(["git","-C",str(source),"ls-files"],text=True).splitlines())
+        expected={f.relative_to(ROOT).as_posix() for f in schemas}
+        assert expected<=tracked,sorted(expected-tracked)
+        assert "zmk/should_not_be_tracked.txt" not in tracked
+        subprocess.run(["git","-C",str(source),"-c","user.name=Host test",
+                        "-c","user.email=host@example.invalid","commit","-qm","schema fixture"],check=True)
+        clean=Path(tmp)/"clean"
+        subprocess.run(["git","clone","-q",str(source),str(clean)],check=True)
+        for schema in schemas:
+            assert (clean/schema.relative_to(ROOT)).read_bytes()==schema.read_bytes()
+        assert not (clean/"zmk").exists()
+        saved_src,saved_root=mod.SRC,mod.ROOT
+        try:
+            mod.ROOT=clean
+            mod.SRC=clean/"dya/v17"
+            assert len(mod.schema_files())==4
+            victim=mod.schema_files()[0]
+            victim.unlink()
+            try:
+                mod.schema_files()
+            except RuntimeError as exc:
+                assert "Missing V17 schema" in str(exc) and victim.name in str(exc)
+            else:
+                raise AssertionError("Missing schema not detected")
+        finally:
+            mod.SRC,mod.ROOT=saved_src,saved_root
+    print("PASS: git add and clean checkout keep all four schemas; root ZMK ignored; missing schema rejected")
+
 if __name__=="__main__":
-    test_rpc();test_patches();test_matrix()
+    test_git_schema_checkout();test_rpc();test_patches();test_matrix()
