@@ -11,7 +11,12 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 #include <drivers/behavior.h>
 #include <zmk/behavior.h>
-#include <zmk/pm.h>
+#if !IS_ENABLED(CONFIG_ZMK_SPLIT) || IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+#include <zmk/endpoints.h>
+#endif
+
+void corne_activity_request_sleep(void);
+bool is_usb_power_present(void);
 #if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_LEFT)
 #include <zmk/event_manager.h>
 #include <zmk/events/position_state_changed.h>
@@ -69,7 +74,7 @@ K_WORK_DELAYABLE_DEFINE(central_sleep_work, central_sleep_work_handler);
 static void central_sleep_work_handler(struct k_work *work) {
     (void)work;
 #if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_LEFT)
-    if (atomic_get(&central_sleep_cancelled)) {
+    if (atomic_get(&central_sleep_cancelled) || is_usb_power_present()) {
         central_sleep_abort();
         return;
     }
@@ -102,21 +107,23 @@ static void central_sleep_work_handler(struct k_work *work) {
     central_sleep_wait_link = false;
 #endif
 
-#if IS_ENABLED(CONFIG_ZMK_PM_SOFT_OFF)
-    /*
-     * This path deliberately differs from direct sys_poweroff():
-     * zmk_pm_soft_off() suspends devices and then explicitly resumes/enables
-     * soft_off_wakers (kscan0 in our keymap) before entering system off.
-     */
-    int rc = zmk_pm_soft_off();
-    if (rc < 0) {
-        LOG_WRN("Central soft-off failed: %d", rc);
+    /* CORNE_SLEEP_ALL_V13: keep the central HID-release behavior from
+     * ZMK soft-off, but use the same activity/PM path as automatic sleep.
+     * The 100 ms wait already existed in upstream zmk_pm_soft_off(). */
+#if !IS_ENABLED(CONFIG_ZMK_SPLIT) || IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+    zmk_endpoints_clear_current();
+    k_sleep(K_MSEC(100));
+#endif
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_LEFT)
+    if (atomic_get(&central_sleep_cancelled) || is_usb_power_present() ||
+        !corne_split_sleep_peer_absent()) {
+        central_sleep_abort();
+        return;
     }
+#endif
+    corne_activity_request_sleep();
 #if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_LEFT)
     atomic_set(&central_sleep_busy, 0);
-#endif
-#else
-#error "behavior_sleep_all requires CONFIG_ZMK_PM_SOFT_OFF=y"
 #endif
 }
 
@@ -130,6 +137,9 @@ static int on_sleep_all_pressed(struct zmk_behavior_binding *binding,
 static int on_sleep_all_released(struct zmk_behavior_binding *binding,
                                  struct zmk_behavior_binding_event event) {
     (void)binding;
+    if (is_usb_power_present()) {
+        return ZMK_BEHAVIOR_OPAQUE;
+    }
 
 #if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_LEFT)
     if (!atomic_cas(&central_sleep_busy, 0, 1)) {

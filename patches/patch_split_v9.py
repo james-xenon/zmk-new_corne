@@ -24,7 +24,7 @@ def main():
         (zmk / "app/src/split/peripheral.c", "9a8718da20b349071acbcdff3b664edbe234eb0dcd5efcc90aed47dfc6d8bc68", b"CORNE_SPLIT_RETURN_V9", lambda s: replace_once(s,
             b"        }\n    }\n    default:\n        LOG_WRN(\"Unhandled command type %d\", cmd.type);",
             b"        }\n        /* CORNE_SPLIT_RETURN_V9: do not fall through after invocation. */\n        return err;\n    }\n    default:\n        LOG_WRN(\"Unhandled command type %d\", cmd.type);")),
-        (widget / "src/behavior_sleep_source.c", "cc0aaae5d59456422c2bc82def539b71582dac0d432bab53df110637b1d97217", b"CORNE_MANUAL_SLEEP_V9", lambda s: manual),
+        (widget / "src/behavior_sleep_source.c", "cc0aaae5d59456422c2bc82def539b71582dac0d432bab53df110637b1d97217", b"CORNE_MANUAL_SLEEP_V13", lambda s: manual),
     ]
     pending = []
     for path, digest, marker, transform in items:

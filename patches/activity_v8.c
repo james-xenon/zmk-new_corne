@@ -1,312 +1,332 @@
 /*
  * Copyright (c) 2020 The ZMK Contributors
- *
  * SPDX-License-Identifier: MIT
+ * CORNE_ACTIVITY_SLEEP_V8: preserve activity-based sleep and heartbeat.
+ * CORNE_UNIFIED_SLEEP_V13: one path for both shields and both sleep triggers.
  */
-
+#include <errno.h>
 #include <zephyr/device.h>
+#include <zephyr/devicetree.h>
 #include <zephyr/init.h>
+#include <zephyr/irq.h>
 #include <zephyr/kernel.h>
+#include <zephyr/pm/device.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/poweroff.h>
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
 #include <hal/nrf_power.h>
-#endif
-
 #include <zephyr/logging/log.h>
-
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
-
 #include <zmk/event_manager.h>
 #include <zmk/events/activity_state_changed.h>
 #include <zmk/events/position_state_changed.h>
 #include <zmk/events/sensor_event.h>
-
 #include <zmk/pm.h>
-
 #include <zmk/activity.h>
-
-#if IS_ENABLED(CONFIG_USB_DEVICE_STACK)
-#include <zmk/usb.h>
-#endif
-
 #if IS_ENABLED(CONFIG_ZMK_POINTING)
 #include <zephyr/input/input.h>
 #endif
 
+#if !IS_ENABLED(CONFIG_SOC_NRF52840) || !IS_ENABLED(CONFIG_ZMK_SLEEP)
+#error "Corne unified sleep requires nRF52840 and CONFIG_ZMK_SLEEP"
+#endif
+
+/* Same physical VBUS test as battery_reporting.c on both halves.
+ * The peripheral does not have a USB stack. */
 bool is_usb_power_present(void) {
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-    /* The peripheral has no USB stack; use its own physical VBUS. */
     return (NRF_POWER->USBREGSTATUS & 0x01U) != 0U;
-#elif IS_ENABLED(CONFIG_USB_DEVICE_STACK)
-    return zmk_usb_is_powered();
-#else
-    return false;
-#endif /* IS_ENABLED(CONFIG_USB_DEVICE_STACK) */
 }
 
-/* CORNE_ACTIVITY_SLEEP_V8: no new timer or periodic traffic. */
 static atomic_t activity_state;
 static atomic_t activity_last_uptime;
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-/* CORNE_ACTIVITY_SLEEP_V9: manual sleep is serialized with automatic sleep,
- * never from the Bluetooth GATT receive callback. */
-static atomic_t right_activity_epoch;
-static atomic_t right_manual_epoch;
-static atomic_t right_manual_pending;
-static atomic_t right_manual_in_progress;
-static atomic_t right_sleep_transition;
-/* CORNE_SLEEP_RETRY_V10: only the existing one-second activity work retries.
- * No additional timer, no forced poweroff after a failed PM operation. */
-#define CORNE_MANUAL_MAX_ATTEMPTS 3U
-static unsigned int right_manual_attempts;
-static int64_t right_auto_retry_after_ms;
-/* CORNE_SLEEP_BACKOFF_V11: time-bounded manual retries, exponential
- * backoff for a persistent automatic-suspend fault. The stock 1 s work
- * remains the sole periodic activity source. */
-static int64_t right_manual_retry_after_ms;
-static unsigned int right_auto_failures;
-static atomic_val_t right_backoff_epoch;
+static atomic_t activity_epoch;
+static atomic_t manual_pending;
+static atomic_t manual_sequence;
+static atomic_t sleep_transition;
+static const struct device *const kscan = DEVICE_DT_GET(DT_CHOSEN(zmk_kscan));
+int corne_kscan_sleep_idle(const struct device *dev);
+int corne_kscan_prepare_system_off(const struct device *dev);
+
+#define MAX_IDLE_MS CONFIG_ZMK_IDLE_TIMEOUT
+#define MAX_SLEEP_MS CONFIG_ZMK_IDLE_SLEEP_TIMEOUT
+#define MANUAL_MAX_ATTEMPTS 3U
+#define RETRY_BUSY_MS 1000
+#define RETRY_FAULT_MS 15000
+
+/* Only the system workqueue writes these retry variables. No extra timer. */
+static int64_t retry_after;
+static atomic_val_t retry_epoch;
+static atomic_val_t retry_sequence;
+static unsigned int manual_attempts;
+
+/* Read-only reset evidence, captured before app initialization. Bootloader
+ * may have cleared RESETREAS; bits can also be cumulative. Never write a
+ * retention register, retain RAM through OFF, flash, or send BLE diagnostics.
+ * These symbols can be read by a debugger; not published through BAS. */
+enum corne_sleep_stage {
+    CORNE_SLEEP_NONE = 0, CORNE_SLEEP_MATRIX = 1, CORNE_SLEEP_EVENT = 2,
+    CORNE_SLEEP_WAKE = 3, CORNE_SLEEP_PM = 4, CORNE_SLEEP_FINAL = 5,
+    CORNE_SLEEP_OFF = 6, CORNE_SLEEP_CANCELLED = 7,
+};
+volatile uint32_t corne_boot_resetreas;
+volatile struct corne_sleep_evidence {
+    uint32_t attempts;
+    uint32_t stage;
+    int error;
+    uint32_t manual;
+    uint32_t rail_out;
+    uint32_t rail_dir;
+    uint32_t spim3_enable;
+} corne_sleep_evidence;
+
+static int corne_capture_reset_reason(void) {
+    corne_boot_resetreas = NRF_POWER->RESETREAS;
+    return 0;
+}
+SYS_INIT(corne_capture_reset_reason, PRE_KERNEL_1, 0);
 
 bool corne_activity_sleep_transition(void);
 bool corne_activity_sleep_transition(void) {
-    return atomic_get(&right_sleep_transition) != 0;
+    return atomic_get(&sleep_transition) != 0;
 }
-#endif
-
-#define MAX_IDLE_MS CONFIG_ZMK_IDLE_TIMEOUT
-
-#if IS_ENABLED(CONFIG_ZMK_SLEEP)
-#define MAX_SLEEP_MS CONFIG_ZMK_IDLE_SLEEP_TIMEOUT
-#endif
 
 enum zmk_activity_state zmk_activity_get_state(void) {
     return (enum zmk_activity_state)atomic_get(&activity_state);
 }
-
 int raise_event(void) {
     return raise_zmk_activity_state_changed(
         (struct zmk_activity_state_changed){.state = zmk_activity_get_state()});
 }
-
 int set_state(enum zmk_activity_state state) {
     if (atomic_set(&activity_state, (atomic_val_t)state) == (atomic_val_t)state) {
         return 0;
     }
     return raise_event();
 }
-
 static uint32_t inactive_ms(void) {
-    /* Unsigned subtraction remains valid across the 32-bit uptime wrap. */
     return k_uptime_get_32() - (uint32_t)atomic_get(&activity_last_uptime);
 }
 
-static int note_activity(void) {
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-    atomic_inc(&right_activity_epoch);
-#endif
+/* Update time and cancel manual sleep together. IRQ locking is short and
+ * never surrounds event dispatch or a blocking device operation. */
+static void record_activity(void) {
+    atomic_inc(&activity_epoch);
     atomic_set(&activity_last_uptime, (atomic_val_t)k_uptime_get_32());
+    atomic_set(&manual_pending, 0);
+}
+static int note_activity(void) {
+    unsigned int key = irq_lock();
+    record_activity();
+    irq_unlock(key);
     return set_state(ZMK_ACTIVITY_ACTIVE);
 }
 
 #if IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
-/* Called only by the existing explicit WS2812 activity heartbeat.
- * Battery warnings, RGB frames and BLE connection events never call this. */
+/* Only actual activity messages reset the timer. Ignore stale messages
+ * during manual sleep, without suppressing local key activity. */
 bool corne_activity_remote_allowed(void);
 bool corne_activity_remote_allowed(void) {
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-    /* Delayed central messages must not undo an explicit sleep request. */
-    return !atomic_get(&right_manual_pending) && !atomic_get(&right_manual_in_progress);
-#else
-    return true;
-#endif
+    return !atomic_get(&manual_pending);
 }
 bool corne_activity_note_remote(void);
 bool corne_activity_note_remote(void) {
-    if (!corne_activity_remote_allowed()) {
+    unsigned int key = irq_lock();
+    if (atomic_get(&manual_pending)) {
+        irq_unlock(key);
         return false;
     }
-    (void)note_activity();
+    record_activity();
+    irq_unlock(key);
+    (void)set_state(ZMK_ACTIVITY_ACTIVE);
     return true;
 }
 #endif
-
-static int activity_event_listener(const zmk_event_t *eh) { return note_activity(); }
-
-#if IS_ENABLED(CONFIG_ZMK_SLEEP)
-static bool sleep_still_due(bool manual, atomic_val_t epoch) {
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-    if (manual) {
-        return atomic_get(&right_activity_epoch) == epoch && !is_usb_power_present() &&
-               zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP;
-    }
-#else
-    ARG_UNUSED(manual);
-    ARG_UNUSED(epoch);
-#endif
-    return inactive_ms() > MAX_SLEEP_MS && !is_usb_power_present() &&
-           zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP;
+static int activity_event_listener(const zmk_event_t *eh) {
+    ARG_UNUSED(eh);
+    return note_activity();
 }
 
-static void recover_aborted_sleep(bool manual, atomic_val_t epoch) {
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-    /* Keep a manual request alive through a transient listener/PM failure.
-     * The same physical-activity epoch must still be valid. */
-    bool retry = manual && atomic_get(&right_activity_epoch) == epoch &&
-                 !is_usb_power_present() &&
-                 right_manual_attempts < CORNE_MANUAL_MAX_ATTEMPTS;
-    atomic_set(&right_manual_in_progress, retry);
-    if (retry) {
-        right_manual_retry_after_ms = k_uptime_get() + 1000;
-    } else if (!manual) {
-        /* Do not hammer a failing peripheral indefinitely. Keep eventual
-         * recovery possible if the transient condition disappears. */
-        static const uint32_t delay_ms[] = {5000, 15000, 60000, 300000};
-        unsigned int idx = right_auto_failures;
-        if (idx >= sizeof(delay_ms) / sizeof(delay_ms[0])) {
-            idx = sizeof(delay_ms) / sizeof(delay_ms[0]) - 1;
-        }
-        right_auto_retry_after_ms = k_uptime_get() + delay_ms[idx];
-        if (right_auto_failures < sizeof(delay_ms) / sizeof(delay_ms[0])) {
-            right_auto_failures++;
-        }
-    } else {
-        /* A failed manual request must not immediately turn into an
-         * automatic attempt in the same work invocation. */
-        right_auto_retry_after_ms = k_uptime_get() + 5000;
+/* A snapshot of the request and activity epoch prevents either a new key
+ * or a newer manual request from being overwritten by an old attempt. */
+static bool sleep_still_due(bool manual, atomic_val_t epoch, atomic_val_t sequence) {
+    if (is_usb_power_present() || atomic_get(&activity_epoch) != epoch ||
+        zmk_activity_get_state() != ZMK_ACTIVITY_SLEEP) {
+        return false;
     }
-    atomic_set(&right_sleep_transition, 0);
-#else
-    ARG_UNUSED(manual);
-    ARG_UNUSED(epoch);
-#endif
-    /* A real ACTIVE event may have arrived while PM was suspending devices.
-     * Re-emit ACTIVE after PM resume so a deferred RGB wake can reconcile.
-     * Otherwise remain IDLE and let the existing activity timer retry. */
+    if (manual) {
+        return atomic_get(&manual_pending) && atomic_get(&manual_sequence) == sequence;
+    }
+    return !atomic_get(&manual_pending) && inactive_ms() >= MAX_SLEEP_MS;
+}
+
+static void recover_aborted_sleep(void) {
+    atomic_set(&sleep_transition, 0);
+    /* Re-emit ACTIVE after PM resume even if an event arrived during sleep.
+     * It can restart ADC/RGB which were deliberately blocked in transition. */
     (void)set_state(ZMK_ACTIVITY_IDLE);
     if (inactive_ms() <= MAX_IDLE_MS) {
         (void)set_state(ZMK_ACTIVITY_ACTIVE);
     }
 }
-#endif
+
+static void defer_sleep(bool manual, atomic_val_t epoch, atomic_val_t sequence,
+                        enum corne_sleep_stage stage, int error) {
+    corne_sleep_evidence.stage = stage;
+    corne_sleep_evidence.error = error;
+    unsigned int key = irq_lock();
+    if (manual && atomic_get(&manual_sequence) == sequence &&
+        atomic_get(&activity_epoch) == epoch && atomic_get(&manual_pending) &&
+        (manual_attempts >= MANUAL_MAX_ATTEMPTS || is_usb_power_present())) {
+        atomic_set(&manual_pending, 0);
+    }
+    irq_unlock(key);
+    /* Fixed common retry policy, no role-specific exponential backoff.
+     * A fresh activity epoch or manual request resets the deadline. */
+    bool matrix_busy = error == -EBUSY &&
+                       (stage == CORNE_SLEEP_MATRIX || stage == CORNE_SLEEP_FINAL);
+    retry_after = k_uptime_get() + ((manual || matrix_busy) ? RETRY_BUSY_MS : RETRY_FAULT_MS);
+}
 
 void activity_work_handler(struct k_work *work) {
     ARG_UNUSED(work);
-    uint32_t inactive_time = inactive_ms();
-#if IS_ENABLED(CONFIG_ZMK_SLEEP)
-    bool manual = false;
-    atomic_val_t epoch = 0;
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-    atomic_val_t current_epoch = atomic_get(&right_activity_epoch);
-    if (right_backoff_epoch != current_epoch) {
-        right_backoff_epoch = current_epoch;
-        right_auto_failures = 0;
-        right_auto_retry_after_ms = 0;
+    unsigned int key = irq_lock();
+    atomic_val_t epoch = atomic_get(&activity_epoch);
+    atomic_val_t sequence = atomic_get(&manual_sequence);
+    bool usb = is_usb_power_present();
+    if (usb) {
+        atomic_set(&manual_pending, 0);
     }
-    if (atomic_get(&right_manual_pending)) {
-        right_manual_attempts = 0;
-        right_manual_retry_after_ms = 0;
-        atomic_set(&right_manual_in_progress, 1);
-        atomic_set(&right_manual_pending, 0);
+    bool manual = atomic_get(&manual_pending) != 0;
+    uint32_t inactivity = inactive_ms();
+    irq_unlock(key);
+
+    if (retry_epoch != epoch || retry_sequence != sequence) {
+        retry_epoch = epoch;
+        retry_sequence = sequence;
+        retry_after = 0;
+        manual_attempts = 0;
     }
-    if (atomic_get(&right_manual_in_progress)) {
-        epoch = atomic_get(&right_manual_epoch);
-        manual = atomic_get(&right_activity_epoch) == epoch &&
-                 !is_usb_power_present();
-        if (!manual) {
-            atomic_set(&right_manual_in_progress, 0);
-        }
-    }
-    if (manual && k_uptime_get() < right_manual_retry_after_ms) {
-        return;
-    }
-    bool automatic_due = inactive_time > MAX_SLEEP_MS &&
-                         k_uptime_get() >= right_auto_retry_after_ms;
-#else
-    bool automatic_due = inactive_time > MAX_SLEEP_MS;
-#endif
-    if ((manual || automatic_due) && !is_usb_power_present()) {
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-        atomic_set(&right_sleep_transition, 1);
+
+    if (!usb && (manual || inactivity >= MAX_SLEEP_MS) && k_uptime_get() >= retry_after) {
         if (manual) {
-            right_manual_attempts++;
+            ++manual_attempts;
         }
-#endif
-        /* Listeners synchronously stop the RGB and battery work before PM. */
-        int rc = set_state(ZMK_ACTIVITY_SLEEP);
-        if (rc < 0 || !sleep_still_due(manual, epoch)) {
-            recover_aborted_sleep(manual, epoch);
+        ++corne_sleep_evidence.attempts;
+        corne_sleep_evidence.manual = manual;
+        corne_sleep_evidence.error = 0;
+        corne_sleep_evidence.stage = CORNE_SLEEP_MATRIX;
+        int rc = corne_kscan_sleep_idle(kscan);
+        if (rc != 0) {
+            defer_sleep(manual, epoch, sequence, CORNE_SLEEP_MATRIX, rc);
             return;
         }
 
+        atomic_set(&sleep_transition, 1);
+        enum corne_sleep_stage stage = CORNE_SLEEP_EVENT;
+        corne_sleep_evidence.stage = stage;
+        bool pm_attempted = false;
+        rc = set_state(ZMK_ACTIVITY_SLEEP);
+        if (rc < 0) {
+            goto abort;
+        }
+        if (!sleep_still_due(manual, epoch, sequence)) {
+            stage = CORNE_SLEEP_CANCELLED;
+            rc = -ECANCELED;
+            goto abort;
+        }
+
+        stage = CORNE_SLEEP_WAKE;
+        corne_sleep_evidence.stage = stage;
+        if (!device_is_ready(kscan) || (!pm_device_wakeup_is_enabled(kscan) &&
+                                       !pm_device_wakeup_enable(kscan, true))) {
+            rc = -EIO;
+            goto abort;
+        }
+        stage = CORNE_SLEEP_PM;
+        corne_sleep_evidence.stage = stage;
+        pm_attempted = true;
         rc = zmk_pm_suspend_devices();
-        if (rc < 0 || !sleep_still_due(manual, epoch)) {
-            if (rc < 0) {
-                LOG_ERR("Failed to suspend all the devices");
-            }
+        if (rc < 0) {
+            goto abort;
+        }
+
+        /* Same final hardware wake guard on both shields. The matrix and
+         * activity handlers share the system queue. Lock only for the final
+         * GPIO re-arm and OFF boundary, not for suspend or event handlers. */
+        key = irq_lock();
+        stage = CORNE_SLEEP_FINAL;
+        corne_sleep_evidence.stage = stage;
+        rc = corne_kscan_prepare_system_off(kscan);
+        if (rc == 0 && !sleep_still_due(manual, epoch, sequence)) {
+            stage = CORNE_SLEEP_CANCELLED;
+            rc = -ECANCELED;
+        }
+        /* Read actual output latch and peripheral ENABLE, not software
+         * RGB preference. Diagnostic only: no new hardware-error gate. */
+        corne_sleep_evidence.rail_out = (NRF_P0->OUT >> 13) & 1U;
+        corne_sleep_evidence.rail_dir = (NRF_P0->DIR >> 13) & 1U;
+        corne_sleep_evidence.spim3_enable = NRF_SPIM3->ENABLE;
+        if (rc == 0) {
+            corne_sleep_evidence.stage = CORNE_SLEEP_OFF;
+            corne_sleep_evidence.error = 0;
+            sys_poweroff();
+            /* sys_poweroff should not return. Recover if a platform stub does. */
+            rc = -EIO;
+        }
+        irq_unlock(key);
+    abort:
+        if (pm_attempted) {
             zmk_pm_resume_devices();
-            recover_aborted_sleep(manual, epoch);
-            return;
         }
-
-        sys_poweroff();
+        recover_aborted_sleep();
+        defer_sleep(manual, epoch, sequence, stage, rc);
         return;
-    } else {
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-        atomic_set(&right_manual_in_progress, 0);
-#endif
     }
-#endif /* IS_ENABLED(CONFIG_ZMK_SLEEP) */
-        if (inactive_time > MAX_IDLE_MS && inactive_ms() > MAX_IDLE_MS) {
-            set_state(ZMK_ACTIVITY_IDLE);
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-            if (inactive_ms() <= MAX_IDLE_MS) {
-                (void)set_state(ZMK_ACTIVITY_ACTIVE);
-            }
-#endif
+    if (inactivity > MAX_IDLE_MS && inactive_ms() > MAX_IDLE_MS) {
+        (void)set_state(ZMK_ACTIVITY_IDLE);
+        if (inactive_ms() <= MAX_IDLE_MS) {
+            (void)set_state(ZMK_ACTIVITY_ACTIVE);
         }
+    }
 }
-
 K_WORK_DEFINE(activity_work, activity_work_handler);
 
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT) && IS_ENABLED(CONFIG_ZMK_SLEEP)
+/* Both behavior entry points enqueue the same worker; never power off
+ * from a GATT callback, key event, or the central split delivery worker. */
 void corne_activity_request_sleep(void);
 void corne_activity_request_sleep(void) {
-    if (is_usb_power_present() || corne_activity_sleep_transition() ||
-        atomic_get(&right_manual_pending) || atomic_get(&right_manual_in_progress)) {
+    unsigned int key = irq_lock();
+    if (is_usb_power_present() || atomic_get(&sleep_transition) || atomic_get(&manual_pending)) {
+        irq_unlock(key);
         return;
     }
-    atomic_set(&right_manual_epoch, atomic_get(&right_activity_epoch));
-    atomic_set(&right_manual_pending, 1);
-    k_work_submit(&activity_work);
+    atomic_inc(&manual_sequence);
+    atomic_set(&manual_pending, 1);
+    irq_unlock(key);
+    (void)k_work_submit(&activity_work);
 }
-#endif
-
-void activity_expiry_function(struct k_timer *_timer) { k_work_submit(&activity_work); }
-
+void activity_expiry_function(struct k_timer *_timer) {
+    ARG_UNUSED(_timer);
+    (void)k_work_submit(&activity_work);
+}
 K_TIMER_DEFINE(activity_timer, activity_expiry_function, NULL);
-
 static int activity_init(void) {
     atomic_set(&activity_last_uptime, (atomic_val_t)k_uptime_get_32());
-
     k_timer_start(&activity_timer, K_SECONDS(1), K_SECONDS(1));
     return 0;
 }
-
 ZMK_LISTENER(activity, activity_event_listener);
 ZMK_SUBSCRIPTION(activity, zmk_position_state_changed);
 ZMK_SUBSCRIPTION(activity, zmk_sensor_event);
-
 #if IS_ENABLED(CONFIG_ZMK_POINTING)
-
-static void note_activity_work_cb(struct k_work *_work) { note_activity(); }
-
+static void note_activity_work_cb(struct k_work *_work) {
+    ARG_UNUSED(_work);
+    (void)note_activity();
+}
 K_WORK_DEFINE(note_activity_work, note_activity_work_cb);
-
-static void activity_input_listener(struct input_event *ev) { k_work_submit(&note_activity_work); }
-
+static void activity_input_listener(struct input_event *ev) {
+    ARG_UNUSED(ev);
+    (void)k_work_submit(&note_activity_work);
+}
 INPUT_CALLBACK_DEFINE(NULL, activity_input_listener);
-
 #endif
-
 SYS_INIT(activity_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);

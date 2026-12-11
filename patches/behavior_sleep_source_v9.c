@@ -2,16 +2,11 @@
 
 #include <zephyr/device.h>
 #include <zephyr/init.h>
-#include <zephyr/sys/poweroff.h>
-
 #include <drivers/behavior.h>
 #include <zmk/behavior.h>
-#include <zmk/pm.h>
 
-/* CORNE_MANUAL_SLEEP_V9 */
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT) && IS_ENABLED(CONFIG_ZMK_SLEEP)
+/* CORNE_MANUAL_SLEEP_V13: local and remote release enqueue shared work. */
 void corne_activity_request_sleep(void);
-#endif
 
 static int on_sleep_pressed(struct zmk_behavior_binding *binding,
                             struct zmk_behavior_binding_event event) {
@@ -22,16 +17,7 @@ static int on_sleep_pressed(struct zmk_behavior_binding *binding,
 static int on_sleep_released(struct zmk_behavior_binding *binding,
                              struct zmk_behavior_binding_event event) {
 
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT) && IS_ENABLED(CONFIG_ZMK_SLEEP)
     corne_activity_request_sleep();
-#else
-    if (zmk_pm_suspend_devices() < 0) {
-        zmk_pm_resume_devices();
-        return ZMK_BEHAVIOR_OPAQUE;
-    }
-
-    sys_poweroff();
-#endif
 
     return ZMK_BEHAVIOR_OPAQUE;
 }

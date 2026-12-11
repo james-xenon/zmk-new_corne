@@ -41,6 +41,7 @@ ON/OFF flashes inside the suppression window.
 #include <hal/nrf_power.h>
 #endif
 #include <zmk/activity.h>
+bool corne_activity_sleep_transition(void);
 #include <zmk/behavior.h>
 #include <zmk/behavior_queue.h>
 #if IS_ENABLED(CONFIG_ZMK_SPLIT) && IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
@@ -341,7 +342,6 @@ static bool widget_enabled = IS_ENABLED(CONFIG_WS2812_WIDGET_ENABLED_ON_START);
 static atomic_t activity_active = ATOMIC_INIT(1);
 static int64_t last_activity_ms;
 #if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-bool corne_activity_sleep_transition(void);
 static atomic_t right_display_activity_ms;
 #endif
 static int64_t last_layer_indication_ms;
@@ -413,11 +413,9 @@ static void buffer_range(struct led_rgb color, uint8_t start, uint8_t count) {
 }
 
 static int flush_pixels(void) {
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
     if (corne_activity_sleep_transition()) {
         return 0;
     }
-#endif
 	if (!widget_owns_strip || display_is_idle()) {
 		return 0;
 	}
@@ -695,11 +693,9 @@ static void redraw_static_lighting_locked(void) {
 }
 
 static int sync_static_lighting_locked(void) {
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
     if (corne_activity_sleep_transition()) {
         return 0;
     }
-#endif
 	if (!initialized || !device_is_ready(led_strip) || display_is_idle()) {
 		return 0;
 	}
@@ -1015,12 +1011,7 @@ static bool indication_allowed(bool periodic) {
  * The normal path still has a lock-free fast check on ordinary key presses.
  * A failed OFF is retried using idle_work; no periodic power polling is added. */
 static int ws2812_set_idle_display_local(bool off) {
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-    if (!off && corne_activity_sleep_transition()) {
-        return -EBUSY;
-    }
-#endif
-	if (!off && zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP) {
+	if (!off && (corne_activity_sleep_transition() || zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP)) {
 		return -EBUSY;
 	}
 	if (!initialized || !device_is_ready(led_strip)) {
@@ -1045,7 +1036,7 @@ static int ws2812_set_idle_display_local(bool off) {
     }
 #endif
 	/* Recheck after waiting for the animation / LED strip. */
-	if (!off && zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP) {
+	if (!off && (corne_activity_sleep_transition() || zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP)) {
 		ws2812_lighting_unlock();
 		return -EBUSY;
 	}
@@ -1367,7 +1358,8 @@ static void execute_indicator_request(const struct indicator_request *request) {
 
 	/* Recheck after waiting: a request queued before idle must not relight
 	 * the rail after the idle transition. */
-	if (!indication_allowed(false) || !acquire_widget_strip_locked()) {
+	if (corne_activity_sleep_transition() || !indication_allowed(false) ||
+        !acquire_widget_strip_locked()) {
 		ws2812_lighting_unlock();
 		return;
 	}
@@ -2032,22 +2024,17 @@ static int activity_listener_cb(const zmk_event_t *eh) {
 		}
 	} else if (ev->state == ZMK_ACTIVITY_SLEEP) {
 		atomic_set(&activity_active, 0);
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
         k_msgq_purge(&indicator_msgq);
         ws2812_abort_animation();
-#endif
 		/* Even if the display was blanked earlier, reconcile the GPIO again
 		 * before system PM. This is not an additional timer or sensor read. */
 		atomic_set(&idle_reconcile_pending, 1);
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
+        /* CORNE_WIDGET_SLEEP_V13: both halves confirm the same OFF path. */
         int rc = ws2812_set_idle_display_local(true);
         if (rc != 0) {
             return rc;
         }
         k_work_cancel_delayable(&idle_work);
-#else
-		ws2812_apply_idle_sync(true);
-#endif
 	} else if (ev->state == ZMK_ACTIVITY_IDLE) {
 		atomic_set(&activity_active, 0);
 	}

@@ -32,6 +32,7 @@
 
 #include <zmk/rgb_underglow.h>
 #include <zmk/activity.h>
+bool corne_activity_sleep_transition(void);
 #include <zmk/usb.h>
 #include <zmk/event_manager.h>
 #include <zmk/events/activity_state_changed.h>
@@ -395,7 +396,6 @@ static bool rgb_smoothed_is_black(void) {
  * Its pinned driver uninitializes nrfx and applies the sleep pinctrl state.
  * Resuming restores default pinctrl; the next transfer initializes nrfx.
  * Call only under rgb_rail_mutex after normal/widget frames have stopped. */
-bool corne_activity_sleep_transition(void);
 static const struct device *const corne_strip_bus = DEVICE_DT_GET(DT_BUS(STRIP_CHOSEN));
 static int corne_strip_bus_pm(enum pm_device_action action) {
     int rc = pm_device_action_run(corne_strip_bus, action);
@@ -1347,11 +1347,8 @@ static int rgb_reconcile_locked(void) {
     }
 
     const bool fading_to_black = renderer_running && !rgb_smoothed_is_black();
-    bool allow_display = !display_idle;
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-    allow_display = allow_display && zmk_activity_get_state() != ZMK_ACTIVITY_SLEEP &&
-                    !corne_activity_sleep_transition();
-#endif
+    bool allow_display = !display_idle && zmk_activity_get_state() != ZMK_ACTIVITY_SLEEP &&
+                         !corne_activity_sleep_transition();
     const bool need_renderer = allow_display && state.on && !overlay_suspended &&
                                (!rgb_brightness_is_zero() || fading_to_black);
     const bool need_power = allow_display && (need_renderer || overlay_suspended);
