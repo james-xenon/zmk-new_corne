@@ -99,6 +99,75 @@ static ssize_t load_pair(void *arg,void *dst,size_t len){memcpy(dst,arg,len);ret
     body=body.replace(" return 0;\n}\n",extra+" return 0;\n}\n")
     run_c(s+header+code+body,"V18 actual V15 state machine + timeout policy "+("right" if right else "left"))
 
+
+DEFAULT_LAYER_FIXTURE = r"""
+/* zmk_endpoint_get_selected() and zmk_keymap_layer_activate(zmk_keymap_layer_index_to_id(layer), true) */
+static void apply(int layer) {
+    struct zmk_endpoint_instance endpoint = zmk_endpoint_get_selected();
+    int i = endpoint.transport;
+    zmk_keymap_layer_deactivate(zmk_keymap_layer_index_to_id(i), true);
+    zmk_keymap_layer_activate(zmk_keymap_layer_index_to_id(layer), true);
+}
+"""
+
+def test_default_layer_port():
+    source=DEFAULT_LAYER_FIXTURE
+    updated,counts=mod.port_default_layer_source(source)
+    assert counts=={"endpoint":1,"activate":1,"deactivate":1},counts
+    assert source.splitlines()[1]==updated.splitlines()[1]  # original comment
+    assert "endpoint = zmk_endpoints_selected();" in updated
+    assert "zmk_keymap_layer_deactivate(zmk_keymap_layer_index_to_id(i));" in updated
+    assert "zmk_keymap_layer_activate(zmk_keymap_layer_index_to_id(layer));" in updated
+    assert mod.port_default_layer_source(updated)==(updated,{"endpoint":0,"activate":0,"deactivate":0})
+    unknown='zmk_keymap_layer_activate(id, false);'
+    assert mod.port_default_layer_source(unknown)[0]==unknown
+    literal='const char *s="zmk_endpoint_get_selected()";'
+    assert mod.port_default_layer_source(literal)[0]==literal
+    with tempfile.TemporaryDirectory() as td:
+        t=Path(td)
+        c=t/"test.c"
+        write(c, r"""
+#include <assert.h>
+struct zmk_endpoint_instance { int transport; };
+static struct zmk_endpoint_instance zmk_endpoints_selected(void) { return (struct zmk_endpoint_instance){0}; }
+typedef unsigned char zmk_keymap_layer_id_t;
+static zmk_keymap_layer_id_t zmk_keymap_layer_index_to_id(int i) { return (zmk_keymap_layer_id_t)i; }
+static int enabled,disabled;
+static int zmk_keymap_layer_activate(zmk_keymap_layer_id_t id){enabled=id;return 0;}
+static int zmk_keymap_layer_deactivate(zmk_keymap_layer_id_t id){disabled=id;return 0;}
+"""+updated+"\nint main(void) { apply(1); assert(enabled==1 && disabled==0); return 0; }\n")
+        subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror",str(c),"-o",str(t/"test")],check=True)
+        subprocess.run([str(t/"test")],check=True)
+
+    with tempfile.TemporaryDirectory() as td:
+        base=Path(td)/"base"; audit=Path(td)/"audit";audit.mkdir()
+        fixture_base(base,True)
+        module=base/"modules/zmk-feature-default-layer"
+        proto=module/"proto/fixture.proto"
+        alternate=module/"src/rpc/schema.proto"
+        write(alternate,proto.read_bytes());proto.unlink()
+        # Contract discovery also works outside the legacy proto directory.
+        report=mod.validate_modules(base,audit)
+        assert report[-1]["matched_proto"]=="src/rpc/schema.proto"
+        original=alternate.read_bytes()
+        # Wrong field tag is still a hard failure; diagnostic records both sides.
+        changed,n=re.subn(rb"=\s*1\s*;",b"= 999;",original,count=1)
+        assert n==1
+        alternate.write_bytes(changed)
+        try:mod.validate_modules(base,audit)
+        except RuntimeError as e: assert "contract mismatch" in str(e)
+        else:raise AssertionError("Incompatible default layer schema accepted")
+        rows=json.loads((audit/"v18-dependencies.json").read_text())
+        candidate=rows[-1]["schema_candidates"][0]
+        assert candidate["missing_declarations"] and candidate["extra_declarations"]
+        alternate.write_bytes(original)
+        # Duplicate matches are not silently accepted.
+        write(proto,original)
+        try:mod.validate_modules(base,audit)
+        except RuntimeError as e: assert "contract mismatch" in str(e)
+        else:raise AssertionError("Ambiguous default layer schema accepted")
+    print("PASS: V18.2 known Default Layer call forms compiled against 0.3.0-shaped interfaces; strict schema diagnostics")
+
 def fixture_base(base,central):
     for target,original in (
         ("zmk/app/src/activity.c","patches/activity_v8.c"),
@@ -113,6 +182,12 @@ def fixture_base(base,central):
           "                        ${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}/proto/zmk/custom.proto\n")
     write(base/"zmk/app/src/studio/CMakeLists.txt",
           "target_sources(app PRIVATE corne_encoder_rpc.c corne_ble_rpc.c)\n")
+    # Target signatures match the stock v0.3.0 headers.
+    write(base/"zmk/app/include/zmk/endpoints.h",
+          "struct zmk_endpoint_instance zmk_endpoints_selected(void);\n")
+    write(base/"zmk/app/include/zmk/keymap.h",
+          "int zmk_keymap_layer_activate(zmk_keymap_layer_id_t layer);\n"
+          "int zmk_keymap_layer_deactivate(zmk_keymap_layer_id_t layer);\n")
     for module in mod.MODULES:
         d=base/"modules"/module["module"]
         write(d/"proto/fixture.proto",(ROOT/module["contract"]).read_bytes())
@@ -121,6 +196,13 @@ def fixture_base(base,central):
         if module["module"] in ("zmk-feature-runtime-macro","zmk-feature-runtime-tapdance","zmk-feature-default-layer"):
             f=module["module"].removeprefix("zmk-feature-").replace("-","_")
             write(d/"dts/behaviors"/(f+".dtsi"),"/* fixture; not real DTS */\n")
+        if module["module"]=="zmk-feature-default-layer":
+            k=d/"Kconfig"
+            k.write_text(k.read_text()+"config ZMK_DEFAULT_LAYER_MIN_INDEX\n    int\n"
+                         "config ZMK_DEFAULT_LAYER_MAX_INDEX\n    int\n"
+                         "config ZMK_DEFAULT_LAYER_OS_DETECTION\n    bool\n")
+            # Test the observed call forms, not a full upstream checkout.
+            write(d/"src/default_layer.c",DEFAULT_LAYER_FIXTURE)
         git(d,"init","-q");git(d,"add",".")
         git(d,"-c","user.name=Test","-c","user.email=test@example.invalid",
             "commit","-qm","schema and registration fixture")
@@ -144,6 +226,13 @@ def test_install():
                 ROOT/"config/eyelash_corne.keymap").read_text()
         assert len(json.loads((audit/"v18-dependencies.json").read_text()))==6
         assert "corne_v18_settings_rpc.c" in (base/"zmk/app/src/studio/CMakeLists.txt").read_text()
+        ported=(base/"modules/zmk-feature-default-layer/src/default_layer.c").read_text()
+        assert ported==mod.port_default_layer_source(DEFAULT_LAYER_FIXTURE)[0]
+        settings=(base/"config/eyelash_corne.conf").read_text()
+        for opt in ("CONFIG_ZMK_DEFAULT_LAYER_STUDIO_RPC=y",
+                    "CONFIG_ZMK_DEFAULT_LAYER_OS_DETECTION=y",
+                    "CONFIG_ZMK_DEFAULT_LAYER_MIN_INDEX=0","CONFIG_ZMK_DEFAULT_LAYER_MAX_INDEX=1"):
+            assert opt in settings
     with tempfile.TemporaryDirectory() as td:
         base=Path(td)/"base";audit=Path(td)/"audit";fixture_base(base,False)
         mod.install(base,audit,False);mod.verify(base,False)
@@ -238,4 +327,4 @@ def test_client_contract_git_eol():
     print("PASS: all six contracts survive Windows CRLF -> Git -> Linux LF; changed/missing content rejected")
 
 if __name__=="__main__":
-    test_client_contract_git_eol();test_install();test_activity(False);test_activity(True);test_rpc();test_workflow()
+    test_client_contract_git_eol();test_default_layer_port();test_install();test_activity(False);test_activity(True);test_rpc();test_workflow()

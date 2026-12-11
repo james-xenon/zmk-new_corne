@@ -44,7 +44,7 @@
     "contract": "dya/v18/contracts/cormoran/default_layer/default_layer.proto",
     "sha256": "d5581b62292420bc97aa5e467fa7384874d13d51eebb03e3c590e13079546f64",
     "subsystem": "cormoran__default_layer",
-    "kconfig": null,
+    "kconfig": "ZMK_DEFAULT_LAYER_STUDIO_RPC",
     "sha256_lf": "e2bd067f0f7a70aab9c829b217d4c75537c5d9f59ca639c7fb66b446d76d1475"
   }
 ]

@@ -44,9 +44,10 @@ manifest:
       revision: main
       path: modules/zmk-feature-os-detection
 
+    # DYA's dedicated RPC contract, not the main/v4-only implementation.
     - name: zmk-feature-default-layer
       url: https://github.com/cormoran/zmk-feature-default-layer
-      revision: main
+      revision: codex/custom-rpc-rewrite
       path: modules/zmk-feature-default-layer
 
     - name: zmk

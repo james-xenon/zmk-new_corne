@@ -381,6 +381,7 @@ def test_profiles():
     modules=json.loads((ROOT/"dya/v18/modules.json").read_text())
     assert [p["name"] for p in dya["projects"][2:-2]]==[m["module"] for m in modules]
     assert all("import" not in p for p in dya["projects"][:-2])
+    assert next(p for p in dya["projects"] if p["name"]=="zmk-feature-default-layer")["revision"]=="codex/custom-rpc-rewrite"
     assert stock["projects"][0]["revision"]=="v0.3.0"
     assert stock["projects"][1]["revision"]=="a8674a9"
     wf=yaml.safe_load((ROOT/".github/workflows/build.yml").read_text())

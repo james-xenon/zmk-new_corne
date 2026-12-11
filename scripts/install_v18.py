@@ -87,11 +87,29 @@ def validate_modules(base,audit):
         evidence.write_text(json.dumps(report,indent=2)+"\n")
         expected=verify_client_contract(ROOT/spec["contract"],spec)
         matches=[]
-        for proto in sorted((module/"proto").rglob("*.proto")):
+        row["schema_candidates"]=[]
+        # The Default Layer rewrite may store its RPC schema under src/.
+        # No test fixtures or arbitrary files outside the module are used.
+        roots=[module/"proto"]
+        if spec["module"]=="zmk-feature-default-layer":
+            roots.append(module/"src")
+        candidates=sorted({p for root in roots for p in root.rglob("*.proto")
+                           if not {"test","tests","fixtures"} & set(p.relative_to(module).parts)})
+        for proto in candidates:
+            entry={"path":proto.relative_to(module).as_posix()}
+            row["schema_candidates"].append(entry)
             try:
-                if contract(proto.read_text())==expected: matches.append(proto)
-            except RuntimeError:
-                continue
+                actual=contract(proto.read_text(encoding="utf-8"))
+                if actual==expected:
+                    matches.append(proto)
+                    entry["matches"]=True
+                else:
+                    entry["matches"]=False
+                    entry["missing_declarations"]=[r for r in expected if r not in actual][:12]
+                    entry["extra_declarations"]=[r for r in actual if r not in expected][:12]
+            except RuntimeError as exc:
+                entry["parse_error"]=str(exc)
+        evidence.write_text(json.dumps(report,indent=2)+"\n")
         require(len(matches)==1,
                 "V18 module contract mismatch: "+spec["module"]+
                 " (need exactly one matching client schema; inspect source-evidence)")
@@ -107,6 +125,55 @@ def validate_modules(base,audit):
                 "Missing actual RPC registration: "+spec["subsystem"])
         evidence.write_text(json.dumps(report,indent=2)+"\n")
     return report
+
+
+def port_default_layer_source(source):
+    """Port confirmed API differences to ZMK v0.3.0, not the whole v4 API.
+
+    The newer layer locking argument has no equivalent in 0.3.0.
+    Only the observed persistent (true) calls using a layer-index lookup
+    are translated. Unknown call shapes are left to the real compiler.
+    """
+    protected=r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\''
+    parts=re.split("("+protected+")",source,flags=re.S)
+    counts={"endpoint":0,"activate":0,"deactivate":0}
+    for i in range(0,len(parts),2):
+        code=parts[i]
+        code,n=re.subn(r'\bzmk_endpoint_get_selected(?=\s*\(\s*\))',
+                       'zmk_endpoints_selected',code)
+        counts["endpoint"]+=n
+        for op in ("activate","deactivate"):
+            pattern=(r'\bzmk_keymap_layer_'+op+
+                     r'(\s*\(\s*zmk_keymap_layer_index_to_id\s*\(\s*[A-Za-z_]\w*\s*\))'
+                     r'\s*,\s*true\s*\)')
+            code,n=re.subn(pattern,lambda m:"zmk_keymap_layer_"+op+m[1]+")",code)
+            counts[op]+=n
+        parts[i]=code
+    return "".join(parts),counts
+
+def default_layer_edits(base):
+    # Confirm the target signatures from the actual dependency checkout.
+    zmk=base/"zmk/app/include/zmk"
+    endpoint_h=(zmk/"endpoints.h").read_text()
+    keymap_h=(zmk/"keymap.h").read_text()
+    require(re.search(r'\bzmk_endpoints_selected\s*\(\s*void\s*\)\s*;',endpoint_h),
+            "ZMK 0.3.0 endpoint getter signature not found")
+    for op in ("activate","deactivate"):
+        require(re.search(r'\bzmk_keymap_layer_'+op+
+                r'\s*\(\s*zmk_keymap_layer_id_t\s+\w+\s*\)\s*;',keymap_h),
+                "Unexpected ZMK 0.3.0 layer API: "+op)
+    module=base/"modules/zmk-feature-default-layer"
+    require((module/"src/default_layer.c").is_file(),"Default Layer source missing")
+    edits={}
+    for path in sorted((module/"src").rglob("*")):
+        if not path.is_file() or path.suffix not in (".c",".h"): continue
+        raw=path.read_bytes()
+        source=raw.decode("utf-8")
+        updated,counts=port_default_layer_source(source)
+        if updated!=source:
+            edits[path]=updated.encode("utf-8")
+            print("Default Layer 0.3.0 compatibility:",path.relative_to(module),counts)
+    return edits
 
 def activity_source():
     s=(ROOT/"patches/activity_v8.c").read_text()
@@ -214,6 +281,8 @@ def install(base,audit,central):
             require(not dest.exists() or dest.read_bytes()==data,"Unexpected V18 file: "+str(dest))
     if central:
         validate_modules(base,audit)
+        # No global shim or replacement of stock ZMK layer/endpoint functions.
+        edits.update(default_layer_edits(base))
         zmk=base/"zmk"
         messages=base/"modules/msgs/zmk-studio-messages"
         # Keep the user's behavior settings-table mapping. Some upstream
@@ -238,9 +307,11 @@ def install(base,audit,central):
         k=(base/"modules/zmk-feature-default-layer/Kconfig").read_text()
         for opt,value in (("ZMK_DEFAULT_LAYER_STUDIO_RPC","y"),
                           ("ZMK_DEFAULT_LAYER_MIN_INDEX","0"),
-                          ("ZMK_DEFAULT_LAYER_MAX_INDEX","1")):
-            if re.search(r"(?m)^config\s+"+opt+r"\s*$",k):
-                settings+="\nCONFIG_"+opt+"="+value+"\n"
+                          ("ZMK_DEFAULT_LAYER_MAX_INDEX","1"),
+                          ("ZMK_DEFAULT_LAYER_OS_DETECTION","y")):
+            require(re.search(r"(?m)^config\s+"+opt+r"\s*$",k),
+                    "Default Layer branch missing Kconfig: "+opt)
+            settings+="\nCONFIG_"+opt+"="+value+"\n"
         edits[conf]=settings.encode()
         # Zephyr 3.5 Kconfiglib may lack configdefault; the V18 matrix already
         # explicitly allocates 4096 bytes. Port only the known default rule.
