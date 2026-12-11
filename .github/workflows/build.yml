@@ -86,7 +86,7 @@ jobs:
             ${{ env.base_dir }}/zephyr/
             ${{ env.base_dir }}/bootloader/
             ${{ env.base_dir }}/zmk/
-          key: ${{ runner.os }}-build-${{ env.cache_name }}-${{ hashFiles('**/west.yml', '**/build.yaml', '**/*.conf', 'patches/rgb_underglow.c', 'patches/patch_qdec_sample_fifo.py', 'patches/patch_zmk_sensor_fifo.py', 'patches/patch_firmware_power.py', 'patches/ws2812_widget.c', 'patches/patch_right_ext_power_pm.py', 'patches/ext_power_generic.c', 'patches/patch_battery_soc.py', 'patches/battery_reporting.c', 'patches/battery-percent/**', 'patches/patch_activity_sleep_v8.py', 'patches/activity_v8.c', 'patches/behavior_ws2812_activity_sync_v8.c', 'patches/patch_split_v9.py', 'patches/behavior_sleep_source_v9.c', 'patches/patch_sleep_delivery_v10.py', 'patches/behavior_sleep_all_v10.c', 'patches/patch_sleep_battery_v12.py') }}
+          key: ${{ runner.os }}-build-${{ env.cache_name }}-${{ hashFiles('**/west.yml', '**/build.yaml', '**/*.conf', 'patches/rgb_underglow.c', 'patches/patch_qdec_sample_fifo.py', 'patches/patch_zmk_sensor_fifo.py', 'patches/patch_firmware_power.py', 'patches/ws2812_widget.c', 'patches/patch_right_ext_power_pm.py', 'patches/ext_power_generic.c', 'patches/patch_battery_soc.py', 'patches/battery_reporting.c', 'patches/battery-percent/**', 'patches/patch_activity_sleep_v8.py', 'patches/activity_v8.c', 'patches/behavior_ws2812_activity_sync_v8.c', 'patches/patch_split_v9.py', 'patches/behavior_sleep_source_v9.c', 'patches/patch_sleep_delivery_v10.py', 'patches/behavior_sleep_all_v10.c', 'patches/patch_sleep_battery_v12.py', 'CMakeLists.txt', 'src/power_errata.c') }}
           restore-keys: |
             ${{ runner.os }}-build-${{ env.cache_name }}-
             ${{ runner.os }}-build-
@@ -370,13 +370,32 @@ jobs:
             echo 'ERROR: both matrices must use interrupts for wakeup.' >&2
             exit 1
           fi
+          # V14: identical high-voltage DC/DC policy on both boards.
+          if grep -Eq '^CONFIG_(BOARD_ENABLE_DCDC_HV|SOC_DCDC_NRF52X_HV)=y$' "$config_file"; then
+            echo 'ERROR: unexpected high-voltage DC/DC on Corne; see ZMK #2990.' >&2
+            exit 1
+          fi
+          for symbol in ZMK_RGB_UNDERGLOW_EXT_POWER WS2812_WIDGET_USE_EXT_POWER WS2812_WIDGET_USE_RGB_UNDERGLOW_OVERLAY_API; do
+            grep -Fqx "CONFIG_${symbol}=y" "$config_file"
+          done
+          for symbol in ZMK_RGB_UNDERGLOW_AUTO_OFF_IDLE ZMK_RGB_UNDERGLOW_AUTO_OFF_USB; do
+            if grep -Fqx "CONFIG_${symbol}=y" "$config_file"; then
+              echo "ERROR: conflicting RGB policy ${symbol}" >&2
+              exit 1
+            fi
+          done
+          grep -Fq 'CORNE_RGB_RAIL_POLICY_V14' "$zmk_dir/app/src/ext_power_generic.c"
+          grep -Fq 'CORNE_RGB_DEMAND_V14' "$zmk_dir/app/src/rgb_underglow.c"
+          grep -Fq 'CORNE_WIDGET_DEMAND_V14' "$widget_file"
+          grep -Fq 'CORNE_ERRATA_SHARED_V14' "${GITHUB_WORKSPACE}/src/power_errata.c"
+          grep -Fq 'CORNE_RGB_PERSIST_V15' "$zmk_dir/app/src/rgb_underglow.c"
+          grep -Fq 'CORNE_SLEEP_SETTINGS_V15' "$zmk_dir/app/src/activity.c"
+          grep -Fq 'CORNE_WIDGET_PERSIST_V15' "$widget_file"
+          grep -Fq 'CORNE_CRITICAL_CANCEL_V15' "$widget_file"
+          grep -Fqx 'CONFIG_SETTINGS=y' "$config_file"
           case "$shield" in
             *eyelash_corne_right*)
               grep -Fqx 'CONFIG_SHIELD_EYELASH_CORNE_RIGHT=y' "$config_file"
-              if grep -Eq '^CONFIG_(BOARD_ENABLE_DCDC_HV|SOC_DCDC_NRF52X_HV)=y$' "$config_file"; then
-                echo "ERROR: unexpected high-voltage DC/DC on right; see ZMK #2990." >&2
-                exit 1
-              fi
               grep -Fqx 'CONFIG_BT_CTLR_TX_PWR_DBM=4' "$config_file"
               grep -Fqx 'CONFIG_ZMK_SPLIT_BLE_PERIPHERAL_POSITION_QUEUE_SIZE=20' "$config_file"
               if grep -Fqx 'CONFIG_ZMK_SPLIT_ROLE_CENTRAL=y' "$config_file"; then

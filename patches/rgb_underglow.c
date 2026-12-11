@@ -16,9 +16,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/settings/settings.h>
 #include <errno.h>
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
 #include <zephyr/pm/device.h>
-#endif
 
 #include <math.h>
 #include <stdlib.h>
@@ -188,6 +186,10 @@ static int64_t last_normal_frame_ms;
 
 /* IMPORTANT: do not add fields here. This exact state layout is stored in settings. */
 static struct rgb_underglow_state state;
+#if IS_ENABLED(CONFIG_SETTINGS)
+/* CORNE_RGB_PERSIST_V15: compare user preferences, not live animation phase. */
+static struct rgb_underglow_state saved_rgb_preference;
+#endif
 
 /* ZMK_CORNE_RGB_RAIL_ARBITER_V5
  * state.on is the user's RGB preference (persisted as before).
@@ -202,11 +204,15 @@ static bool manager_started;
 static bool renderer_running;
 K_MUTEX_DEFINE(rgb_rail_mutex);
 
+BUILD_ASSERT(!IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_AUTO_OFF_IDLE) &&
+             !IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_AUTO_OFF_USB),
+             "Corne widget owns RGB idle/USB policy");
 BUILD_ASSERT(IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER),
              "Corne RGB rail arbiter requires ZMK_RGB_UNDERGLOW_EXT_POWER");
 #if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER)
 static const struct device *const ext_power = DEVICE_DT_GET(DT_INST(0, zmk_ext_power_generic));
 uint32_t corne_ext_power_generation(const struct device *dev);
+int corne_ext_power_set_rgb(const struct device *dev, bool on);
 #endif
 
 static struct zmk_led_hsb hsb_scale_min_max(struct zmk_led_hsb hsb) {
@@ -391,8 +397,7 @@ static bool rgb_smoothed_is_black(void) {
     return true;
 }
 
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-/* CORNE_SPIM3_STANDBY_V9. This bus is exclusively used by the 21 WS2812s.
+/* CORNE_SPIM3_STANDBY_V9 / CORNE_RGB_SHARED_POWER_V14. This bus is exclusively used by the 21 WS2812s.
  * Its pinned driver uninitializes nrfx and applies the sleep pinctrl state.
  * Resuming restores default pinctrl; the next transfer initializes nrfx.
  * Call only under rgb_rail_mutex after normal/widget frames have stopped. */
@@ -406,15 +411,15 @@ static bool corne_strip_bus_active(void) {
     return pm_device_state_get(corne_strip_bus, &pm_state) == 0 &&
            pm_state == PM_DEVICE_STATE_ACTIVE;
 }
-#endif
 static int rgb_reconcile_locked(void);
 
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
 /* CORNE_RGB_OFF_RETRY_V10: finite, error-only retries. All fields and the
  * reconciliation itself are serialized by rgb_rail_mutex. */
 /* CORNE_RGB_IDEMPOTENT_V11 */
 static bool corne_rgb_reconcile_dirty = true;
+#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
 static bool corne_rgb_snapshot_save_pending;
+#endif
 static unsigned int corne_off_retry_remaining;
 static bool corne_off_retry_running;
 static void corne_off_retry_handler(struct k_work *work);
@@ -454,7 +459,6 @@ static void corne_off_retry_handler(struct k_work *work) {
     }
     k_mutex_unlock(&rgb_rail_mutex);
 }
-#endif
 
 static int eyelash_flush_smoothed_frame(void) {
     if (!smoothed_pixels_initialized) {
@@ -1189,7 +1193,8 @@ static void zmk_rgb_underglow_tick(struct k_work *work) {
     /* A timer callback may already have queued this work when RGB was turned
      * off or the widget took ownership. Recheck here, not only in the timer. */
     if (!manager_started || !state.on || overlay_suspended || display_idle ||
-        !renderer_running || ext_power_get(ext_power) <= 0) {
+        corne_activity_sleep_transition() || zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP ||
+        !renderer_running || ext_power_get(ext_power) <= 0 || !corne_strip_bus_active()) {
         k_mutex_unlock(&rgb_rail_mutex);
         return;
     }
@@ -1336,108 +1341,123 @@ static void zmk_rgb_underglow_tick_handler(struct k_timer *timer) {
 K_TIMER_DEFINE(underglow_tick, zmk_rgb_underglow_tick_handler, NULL);
 
 /* Called with rgb_rail_mutex held. Keep the normal RGB renderer and the
- * widget mutually exclusive. Use the existing 20 ms startup setting only
- * when the rail actually changes from OFF to ON. */
-static int rgb_reconcile_locked(void) {
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-    corne_rgb_reconcile_dirty = true;
-#endif
-    if (!manager_started) {
-        return 0;
-    }
+ * widget mutually exclusive. Wait for rail stabilization only on OFF -> ON. */
+/* CORNE_RGB_DEMAND_V14. RGB preference and an accepted widget owner are
+ * the ONLY two sources of demand. Activity/USB/settings/PM alone are not. */
+static bool rgb_display_allowed_locked(void) {
+    return manager_started && !display_idle && zmk_activity_get_state() != ZMK_ACTIVITY_SLEEP &&
+           !corne_activity_sleep_transition();
+}
 
-    const bool fading_to_black = renderer_running && !rgb_smoothed_is_black();
-    bool allow_display = !display_idle && zmk_activity_get_state() != ZMK_ACTIVITY_SLEEP &&
-                         !corne_activity_sleep_transition();
-    const bool need_renderer = allow_display && state.on && !overlay_suspended &&
-                               (!rgb_brightness_is_zero() || fading_to_black);
-    const bool need_power = allow_display && (need_renderer || overlay_suspended);
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-    if (need_power || corne_activity_sleep_transition()) {
-        corne_off_retry_clear_locked();
-    }
-#endif
-
-    if (!need_renderer && renderer_running) {
+static void rgb_stop_renderer_locked(void) {
+    if (renderer_running) {
         normal_frame_valid = false;
         renderer_running = false;
         k_timer_stop(&underglow_tick);
     }
+}
 
-    int powered = ext_power_get(ext_power);
-    if (powered < 0) {
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-        if (!need_power) {
-            corne_off_retry_failed_locked();
+/* Always attempt the rail OFF even when suspend or a black frame fails.
+ * Do not write to an unpowered strip. An OFF retry never enables power. */
+static int rgb_power_off_locked(int powered) {
+    rgb_stop_renderer_locked();
+    normal_frame_valid = false;
+    memset(pixels, 0, sizeof(pixels));
+    memset(smoothed_pixels, 0, sizeof(smoothed_pixels));
+    smoothed_pixels_initialized = true;
+    if (powered > 0 && corne_strip_bus_active()) {
+        int rc = led_strip_update_rgb(led_strip, smoothed_pixels, STRIP_NUM_PIXELS);
+        if (rc < 0) {
+            LOG_WRN("WS2812 black frame failed: %d", rc);
         }
-#endif
+    }
+    int bus_rc = corne_strip_bus_pm(PM_DEVICE_ACTION_SUSPEND);
+    int rail_rc = corne_ext_power_set_rgb(ext_power, false);
+    int rc = rail_rc != 0 ? rail_rc : bus_rc;
+    if (rc != 0) {
+        corne_off_retry_failed_locked();
+    } else {
+        corne_off_retry_clear_locked();
+    }
+    return rc;
+}
+
+static int rgb_reconcile_locked(void) {
+    corne_rgb_reconcile_dirty = true;
+    if (!manager_started) {
+        return 0;
+    }
+    const bool fading_to_black = renderer_running && !rgb_smoothed_is_black();
+    const bool allow_display = rgb_display_allowed_locked();
+    const bool need_renderer = allow_display && state.on && !overlay_suspended &&
+                               (!rgb_brightness_is_zero() || fading_to_black);
+    const bool need_power = allow_display && (need_renderer || overlay_suspended);
+    if (need_power || corne_activity_sleep_transition()) {
+        corne_off_retry_clear_locked();
+    }
+    /* A scheduled OFF-only error retry cannot start an ON transition. */
+    if (need_power && corne_off_retry_running) {
+        return 0;
+    }
+    if (!need_renderer) {
+        rgb_stop_renderer_locked();
+    }
+    int powered = ext_power_get(ext_power);
+    if (!need_power) {
+        int rc = rgb_power_off_locked(powered);
+        if (rc == 0) {
+            corne_rgb_reconcile_dirty = false;
+        }
+        return rc;
+    }
+    if (powered < 0) {
+        (void)rgb_power_off_locked(powered);
         return powered;
     }
-
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-    if (need_power) {
-        int rc = corne_strip_bus_pm(PM_DEVICE_ACTION_RESUME);
+    if (!powered) {
+        normal_frame_valid = false;
+        /* Rail first, then SPI: no signal drive into unpowered WS2812s.
+         * Keep the larger of the board and widget startup delays. */
+        int rc = corne_ext_power_set_rgb(ext_power, true);
         if (rc != 0) {
+            (void)rgb_power_off_locked(ext_power_get(ext_power));
             return rc;
+        }
+        k_sleep(K_MSEC(MAX(CONFIG_WS2812_WIDGET_EXT_POWER_STARTUP_DELAY_MS,
+                           DT_PROP_OR(DT_INST(0, zmk_ext_power_generic), init_delay_ms, 0))));
+        if (!rgb_display_allowed_locked()) {
+            (void)rgb_power_off_locked(ext_power_get(ext_power));
+            return -EBUSY;
         }
     }
-#endif
-    if (need_power && !powered) {
-        normal_frame_valid = false;
-        int rc = ext_power_enable(ext_power);
-        if (rc != 0) {
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-            (void)corne_strip_bus_pm(PM_DEVICE_ACTION_SUSPEND);
-#endif
-            return rc;
-        }
-        k_sleep(K_MSEC(CONFIG_WS2812_WIDGET_EXT_POWER_STARTUP_DELAY_MS));
-    } else if (!need_power) {
-        /* Cancel the logical request even if PM already lowered the rail.
-         * Never send SPI data to a rail that is physically off. */
-        normal_frame_valid = false;
-        memset(pixels, 0, sizeof(pixels));
-        memset(smoothed_pixels, 0, sizeof(smoothed_pixels));
-        smoothed_pixels_initialized = true;
-        if (powered
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-            && corne_strip_bus_active()
-#endif
-        ) {
-            int rc = led_strip_update_rgb(led_strip, smoothed_pixels, STRIP_NUM_PIXELS);
-            if (rc < 0) {
-                LOG_WRN("WS2812 black frame failed: %d", rc);
-            }
-        }
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-        int bus_rc = corne_strip_bus_pm(PM_DEVICE_ACTION_SUSPEND);
-#endif
-        /* Always try to remove the rail, even if the SPI suspend failed. */
-        int rc = ext_power_disable(ext_power);
-        if (rc != 0) {
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-            corne_off_retry_failed_locked();
-#endif
-            return rc;
-        }
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
-        if (bus_rc != 0) {
-            corne_off_retry_failed_locked();
-            return bus_rc;
-        }
-        corne_off_retry_clear_locked();
-#endif
+    int rc = corne_strip_bus_pm(PM_DEVICE_ACTION_RESUME);
+    if (rc != 0 || !corne_strip_bus_active()) {
+        (void)rgb_power_off_locked(ext_power_get(ext_power));
+        return rc != 0 ? rc : -EIO;
     }
-
     if (need_renderer && !renderer_running) {
         renderer_running = true;
         k_timer_start(&underglow_tick, K_NO_WAIT, K_MSEC(50));
     }
-#if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)
     corne_rgb_reconcile_dirty = false;
-#endif
     return 0;
 }
+
+/* Widget frame writes use the SAME mutex as rail transitions. The caller
+ * holds the widget mutex; this module never acquires it in reverse order.
+ * A stray frame is not a power request. */
+int corne_rgb_widget_write(struct led_rgb *frame, size_t count);
+int corne_rgb_widget_write(struct led_rgb *frame, size_t count) {
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
+    int rc = -EBUSY;
+    if (rgb_display_allowed_locked() && overlay_suspended &&
+        ext_power_get(ext_power) > 0 && corne_strip_bus_active()) {
+        rc = led_strip_update_rgb(led_strip, frame, count);
+    }
+    k_mutex_unlock(&rgb_rail_mutex);
+    return rc;
+}
+
 #if IS_ENABLED(CONFIG_SETTINGS)
 static int rgb_settings_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg) {
     const char *next;
@@ -1449,14 +1469,19 @@ static int rgb_settings_set(const char *name, size_t len, settings_read_cb read_
         }
 
         k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
-        rc = read_cb(cb_arg, &state, sizeof(state));
-        if (rc >= 0) {
+        struct rgb_underglow_state loaded;
+        rc = read_cb(cb_arg, &loaded, sizeof(loaded));
+        if (rc == (int)sizeof(loaded)) {
+            state = loaded;
+            saved_rgb_preference = loaded;
             /* Keep settings robust across experiments/downgrades/corruption. */
             if (state.current_effect >= UNDERGLOW_EFFECT_NUMBER) {
                 state.current_effect = UNDERGLOW_EFFECT_SOLID;
                 state.animation_step = 0;
             }
             rc = rgb_reconcile_locked();
+        } else if (rc >= 0) {
+            rc = -EIO;
         }
         k_mutex_unlock(&rgb_rail_mutex);
         return rc;
@@ -1467,12 +1492,57 @@ static int rgb_settings_set(const char *name, size_t len, settings_read_cb read_
 
 SETTINGS_STATIC_HANDLER_DEFINE(rgb_underglow, "rgb/underglow", NULL, rgb_settings_set, NULL, NULL);
 
-static void zmk_rgb_underglow_save_state_work(struct k_work *_work) {
-    settings_save_one("rgb/underglow/state", &state, sizeof(state));
+static struct k_work_delayable underglow_save_work;
+
+static bool rgb_preferences_equal(const struct rgb_underglow_state *a,
+                                  const struct rgb_underglow_state *b) {
+    return a->on == b->on && a->color.h == b->color.h &&
+           a->color.s == b->color.s && a->color.b == b->color.b &&
+           a->animation_speed == b->animation_speed &&
+           a->current_effect == b->current_effect;
 }
 
-static struct k_work_delayable underglow_save_work;
+/* Called in thread context, before PM suspends flash. Both the debounced
+ * worker and the sleep worker run on the system queue. The RGB mutex
+ * serializes the settings snapshot against concurrent RGB mutations. */
+static int rgb_save_preferences_locked(void) {
+    if (rgb_preferences_equal(&state, &saved_rgb_preference)) {
+        return 0;
+    }
+    struct rgb_underglow_state snapshot = state;
+    snapshot.animation_step = 0; /* Runtime phase is not a user preference. */
+    int rc = settings_save_one("rgb/underglow/state", &snapshot, sizeof(snapshot));
+    if (rc == 0) {
+        saved_rgb_preference = snapshot;
+    }
+    return rc;
+}
+
+static void zmk_rgb_underglow_save_state_work(struct k_work *_work) {
+    ARG_UNUSED(_work);
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
+    int rc = rgb_save_preferences_locked();
+    k_mutex_unlock(&rgb_rail_mutex);
+    if (rc != 0) {
+        LOG_WRN("RGB preference save failed: %d", rc);
+    }
+}
 #endif
+
+/* CORNE_RGB_PERSIST_V15: never wait for another system-queue work item
+ * from the sleep worker. Save the current changed preference synchronously. */
+int corne_rgb_flush_settings(void);
+int corne_rgb_flush_settings(void) {
+#if IS_ENABLED(CONFIG_SETTINGS)
+    (void)k_work_cancel_delayable(&underglow_save_work);
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
+    int rc = rgb_save_preferences_locked();
+    k_mutex_unlock(&rgb_rail_mutex);
+    return rc;
+#else
+    return 0;
+#endif
+}
 
 static int zmk_rgb_underglow_init(void) {
     led_strip = DEVICE_DT_GET(STRIP_CHOSEN);
@@ -1500,8 +1570,17 @@ static int zmk_rgb_underglow_init(void) {
     state.on = zmk_usb_is_powered();
 #endif
 
-    /* RGB settings load in main(); the raw EXT_POWER state is not saved.
-     * The delayed widget init starts the manager afterwards. */
+#if IS_ENABLED(CONFIG_SETTINGS)
+    saved_rgb_preference = state;
+#endif
+
+    /* The dedicated rail starts OFF in the driver. Suspend the unused
+     * SPIM3 immediately; the widget starts the demand manager after settings.
+     * If this fails, the first reconcile retries before any frame. */
+    int rc = corne_strip_bus_pm(PM_DEVICE_ACTION_SUSPEND);
+    if (rc != 0) {
+        LOG_WRN("Corne initial SPI suspend failed: %d", rc);
+    }
     return 0;
 }
 
@@ -1567,6 +1646,10 @@ int zmk_rgb_underglow_on(void) {
         return -ENODEV;
     }
     k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
+    if (corne_activity_sleep_transition()) {
+        k_mutex_unlock(&rgb_rail_mutex);
+        return -EBUSY;
+    }
 #if IS_ENABLED(CONFIG_SHIELD_EYELASH_CORNE_LEFT)
     bool changed = !state.on;
 #endif
@@ -1588,6 +1671,10 @@ int zmk_rgb_underglow_off(void) {
         return -ENODEV;
     }
     k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
+    if (corne_activity_sleep_transition()) {
+        k_mutex_unlock(&rgb_rail_mutex);
+        return -EBUSY;
+    }
     state.on = false;
     int rc = rgb_reconcile_locked();
     k_mutex_unlock(&rgb_rail_mutex);
@@ -1605,6 +1692,10 @@ int zmk_rgb_underglow_overlay_suspend(void) {
         return -ENODEV;
     }
     k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
+    if (corne_activity_sleep_transition() || zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP) {
+        k_mutex_unlock(&rgb_rail_mutex);
+        return -EBUSY;
+    }
     overlay_suspended = true;
     normal_frame_valid = false;
     int rc = rgb_reconcile_locked();
@@ -1673,8 +1764,14 @@ int zmk_rgb_underglow_select_effect(int effect) {
         return -EINVAL;
     }
 
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
+    if (corne_activity_sleep_transition()) {
+        k_mutex_unlock(&rgb_rail_mutex);
+        return -EBUSY;
+    }
     state.current_effect = effect;
     state.animation_step = 0;
+    k_mutex_unlock(&rgb_rail_mutex);
 
     return zmk_rgb_underglow_save_state();
 }
@@ -1697,10 +1794,15 @@ int zmk_rgb_underglow_set_hsb(struct zmk_led_hsb color) {
     }
 
     k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
+    if (corne_activity_sleep_transition()) {
+        k_mutex_unlock(&rgb_rail_mutex);
+        return -EBUSY;
+    }
     state.color = color;
     int rc = rgb_reconcile_locked();
     k_mutex_unlock(&rgb_rail_mutex);
-    return rc;
+    int save_rc = zmk_rgb_underglow_save_state();
+    return rc != 0 ? rc : save_rc;
 }
 struct zmk_led_hsb zmk_rgb_underglow_calc_hue(int direction) {
     struct zmk_led_hsb color = state.color;
@@ -1737,6 +1839,10 @@ int zmk_rgb_underglow_change_hue(int direction) {
         return -ENODEV;
 
     k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
+    if (corne_activity_sleep_transition()) {
+        k_mutex_unlock(&rgb_rail_mutex);
+        return -EBUSY;
+    }
     state.color = zmk_rgb_underglow_calc_hue(direction);
     k_mutex_unlock(&rgb_rail_mutex);
 
@@ -1748,6 +1854,10 @@ int zmk_rgb_underglow_change_sat(int direction) {
         return -ENODEV;
 
     k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
+    if (corne_activity_sleep_transition()) {
+        k_mutex_unlock(&rgb_rail_mutex);
+        return -EBUSY;
+    }
     state.color = zmk_rgb_underglow_calc_sat(direction);
     k_mutex_unlock(&rgb_rail_mutex);
 
@@ -1758,6 +1868,10 @@ int zmk_rgb_underglow_change_brt(int direction) {
     if (!led_strip)
         return -ENODEV;
     k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
+    if (corne_activity_sleep_transition()) {
+        k_mutex_unlock(&rgb_rail_mutex);
+        return -EBUSY;
+    }
     state.color = zmk_rgb_underglow_calc_brt(direction);
     int rc = rgb_reconcile_locked();
     k_mutex_unlock(&rgb_rail_mutex);
@@ -1769,16 +1883,13 @@ int zmk_rgb_underglow_change_spd(int direction) {
     if (!led_strip)
         return -ENODEV;
 
-    if (state.animation_speed == 1 && direction < 0) {
-        return 0;
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
+    if (corne_activity_sleep_transition()) {
+        k_mutex_unlock(&rgb_rail_mutex);
+        return -EBUSY;
     }
-
-    state.animation_speed += direction;
-
-    if (state.animation_speed > 5) {
-        state.animation_speed = 5;
-    }
-
+    state.animation_speed = CLAMP((int)state.animation_speed + direction, 1, 5);
+    k_mutex_unlock(&rgb_rail_mutex);
     return zmk_rgb_underglow_save_state();
 }
 #if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_AUTO_OFF_IDLE) ||                                          \

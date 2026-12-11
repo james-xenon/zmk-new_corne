@@ -14,6 +14,7 @@
 #include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/gpio.h>
+#include <hal/nrf_gpio.h>
 
 #include <drivers/ext_power.h>
 
@@ -29,16 +30,15 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 struct ext_power_generic_config {
     const struct gpio_dt_spec *control;
     const size_t control_gpios_count;
-    const uint16_t init_delay_ms;
 };
 
-/* CORNE_EXT_POWER_PM_V8
- * status: physical GPIO state, requested: most recent successful policy
- * request. Suspend only changes the former; resume restores the latter.
+/* CORNE_EXT_POWER_PM_V8 (historical installer marker)
+ * CORNE_RGB_RAIL_POLICY_V14: this board's P0.13 is dedicated to LEDs.
+ * Boot and PM resume are OFF. Only the RGB manager can request ON/OFF.
+ * GPIO output latch is checked, not confused with measured LED voltage.
  */
 struct ext_power_generic_data {
     bool status;
-    bool requested;
     bool suspended;
     uint32_t generation;
     struct k_spinlock rail_lock;
@@ -48,10 +48,20 @@ int ext_power_save_state(void) {
     return 0;
 }
 
-/* Caller holds rail_lock. GPIO0 is a local nRF GPIO controller, not
- * a sleeping bus expander. No sleeps, settings writes or work submission
- * inside this critical section.
- */
+/* Both shields share the active-high P0.13 rail. Read the output latch
+ * rather than gpio_pin_get_dt() on an output with its input disconnected. */
+static int corne_rail_read_locked(struct ext_power_generic_data *data) {
+    if (!(NRF_P0->DIR & (1UL << 13))) {
+        return -EIO;
+    }
+    bool on = (NRF_P0->OUT & (1UL << 13)) != 0;
+    if (data->status != on) {
+        data->generation++;
+        data->status = on;
+    }
+    return on;
+}
+
 static int corne_rail_apply_locked(const struct device *dev, bool on) {
     struct ext_power_generic_data *data = dev->data;
     const struct ext_power_generic_config *config = dev->config;
@@ -61,39 +71,37 @@ static int corne_rail_apply_locked(const struct device *dev, bool on) {
             return rc;
         }
     }
-    if (data->status != on) {
-        data->generation++;
-    }
-    data->status = on;
-    return 0;
+    int actual = corne_rail_read_locked(data);
+    return actual == (int)on ? 0 : -EIO;
 }
 
-static int corne_rail_request(const struct device *dev, bool on) {
+/* Private board-specific entry point: called under rgb_rail_mutex only.
+ * An unrelated &ext_power behavior cannot bypass the demand arbiter. */
+bool corne_activity_sleep_transition(void);
+int corne_ext_power_set_rgb(const struct device *dev, bool on);
+int corne_ext_power_set_rgb(const struct device *dev, bool on) {
     struct ext_power_generic_data *data = dev->data;
     k_spinlock_key_t key = k_spin_lock(&data->rail_lock);
-    /* Reject an ON request during PM suspension. In particular, do not
-     * return success and let the RGB manager start SPI on an unpowered rail.
-     * OFF remains legal and cancels any previously requested ON. */
-    int rc = (on && data->suspended) ? -EBUSY : corne_rail_apply_locked(dev, on);
-    if (rc == 0) {
-        data->requested = on;
-    }
+    int rc = (on && (data->suspended || corne_activity_sleep_transition())) ?
+                 -EBUSY : corne_rail_apply_locked(dev, on);
     k_spin_unlock(&data->rail_lock, key);
     return rc;
 }
 
+/* No raw &ext_power binding exists in the supplied keymap. Reject both
+ * raw commands so a third-party caller cannot race a live SPI transfer. */
 static int ext_power_generic_enable(const struct device *dev) {
-    return corne_rail_request(dev, true);
+    ARG_UNUSED(dev);
+    return -EPERM;
 }
-
 static int ext_power_generic_disable(const struct device *dev) {
-    return corne_rail_request(dev, false);
+    ARG_UNUSED(dev);
+    return -EPERM;
 }
-
 static int ext_power_generic_get(const struct device *dev) {
     struct ext_power_generic_data *data = dev->data;
     k_spinlock_key_t key = k_spin_lock(&data->rail_lock);
-    bool on = data->status;
+    int on = corne_rail_read_locked(data);
     k_spin_unlock(&data->rail_lock, key);
     return on;
 }
@@ -103,6 +111,7 @@ static int ext_power_generic_get(const struct device *dev) {
 uint32_t corne_ext_power_generation(const struct device *dev) {
     struct ext_power_generic_data *data = dev->data;
     k_spinlock_key_t key = k_spin_lock(&data->rail_lock);
+    (void)corne_rail_read_locked(data);
     uint32_t generation = data->generation;
     k_spin_unlock(&data->rail_lock, key);
     return generation;
@@ -111,26 +120,17 @@ uint32_t corne_ext_power_generation(const struct device *dev) {
 static int ext_power_generic_init(const struct device *dev) {
     const struct ext_power_generic_config *config = dev->config;
 
-    for (int i = 0; i < config->control_gpios_count; i++) {
+    for (size_t i = 0; i < config->control_gpios_count; i++) {
         const struct gpio_dt_spec *gpio = &config->control[i];
         if (gpio_pin_configure_dt(gpio, GPIO_OUTPUT_INACTIVE)) {
-            LOG_ERR("Failed to configure ext-power control pin %d", i);
+            LOG_ERR("Failed to configure ext-power control pin %zu", i);
             return -EIO;
         }
     }
 
-    /* Preserve the original power-up and startup delay. Once settings
-     * are loaded the RGB manager is the sole owner of the rail. */
-    int rc = ext_power_enable(dev);
-    if (rc != 0) {
-        return rc;
-    }
-
-    if (config->init_delay_ms) {
-        k_msleep(config->init_delay_ms);
-    }
-
-    return 0;
+    /* gpio_pin_configure_dt(... INACTIVE) is the first rail action.
+     * Do not turn LEDs on just to wait for settings/widget init. */
+    return corne_ext_power_set_rgb(dev, false);
 }
 
 #ifdef CONFIG_PM_DEVICE
@@ -140,12 +140,10 @@ static int ext_power_generic_pm_action(const struct device *dev, enum pm_device_
         return -ENOTSUP;
     }
     k_spinlock_key_t key = k_spin_lock(&data->rail_lock);
-    /* Do not manufacture an ON request on resume. In particular, an
-     * RGB OFF during suspend must be allowed to cancel an earlier ON.
-     * Keep the logical request intact across a temporary PM suspension.
-     */
+    /* PM resume must not restore a historical LED request. Fresh policy
+     * reconciliation after an aborted sleep is the only way back ON. */
     bool suspending = action == PM_DEVICE_ACTION_SUSPEND;
-    int rc = corne_rail_apply_locked(dev, !suspending && data->requested);
+    int rc = corne_rail_apply_locked(dev, false);
     if (rc == 0) {
         data->suspended = suspending;
     }
@@ -154,13 +152,15 @@ static int ext_power_generic_pm_action(const struct device *dev, enum pm_device_
 }
 #endif /* CONFIG_PM_DEVICE */
 
+BUILD_ASSERT(DT_INST_PROP_LEN(0, control_gpios) == 1, "Dedicated Corne LED rail");
+BUILD_ASSERT(DT_INST_GPIO_PIN(0, control_gpios) == 13, "Corne P0.13 LED rail");
+
 static const struct gpio_dt_spec ext_power_control_gpios[DT_INST_PROP_LEN(0, control_gpios)] = {
     DT_INST_FOREACH_PROP_ELEM_SEP(0, control_gpios, GPIO_DT_SPEC_GET_BY_IDX, (, ))};
 
 static const struct ext_power_generic_config config = {
     .control = ext_power_control_gpios,
-    .control_gpios_count = DT_INST_PROP_LEN(0, control_gpios),
-    .init_delay_ms = DT_INST_PROP_OR(0, init_delay_ms, 0)};
+    .control_gpios_count = DT_INST_PROP_LEN(0, control_gpios)};
 
 static struct ext_power_generic_data data = {
     .status = false,

@@ -4,7 +4,7 @@
  *
  * Nordic nRF52840 erratum 246: intermittent extra System ON idle current.
  * https://docs.nordicsemi.com/r/bundle/errata_nrf52840_rev3/page/err/nrf52840/rev3/latest/anomaly_840_246.html
- * Use the pinned nrfx silicon predicate. Apply only on the peripheral.
+ * Use the pinned nrfx silicon predicate on both halves (CORNE_ERRATA_SHARED_V14).
  * Nordic documents up to 40 uA extra while the 16 MHz clock is in use.
  */
 #include <stdint.h>
@@ -12,10 +12,9 @@
 #include <nrfx.h>
 #include <nrf52_erratas.h>
 
-#if !defined(CONFIG_SHIELD_EYELASH_CORNE_RIGHT) || \
-    !defined(CONFIG_SOC_NRF52840) || !defined(CONFIG_ZMK_SPLIT) || \
-    defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
-#error "The Corne errata 246 source is only intended for the right peripheral"
+#if (!defined(CONFIG_SHIELD_EYELASH_CORNE_LEFT) && !defined(CONFIG_SHIELD_EYELASH_CORNE_RIGHT)) || \
+    !defined(CONFIG_SOC_NRF52840) || !defined(CONFIG_ZMK_SPLIT)
+#error "The Corne errata 246 source is only intended for the Eyelash Corne split"
 #endif
 
 static int corne_power_errata_init(void) {

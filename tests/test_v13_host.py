@@ -26,6 +26,7 @@ STUB = r'''
 #define ARG_UNUSED(x) ((void)(x))
 #define LOG_MODULE_DECLARE(...)
 #define LOG_ERR(...)
+#define LOG_WRN(...)
 #define ZMK_LISTENER(...)
 #define ZMK_SUBSCRIPTION(...)
 #define SYS_INIT(...)
@@ -41,6 +42,7 @@ static int atomic_set(atomic_t *a,int v){int old=*a;*a=v;return old;}
 static int atomic_inc(atomic_t *a){return (*a)++;}
 enum zmk_activity_state{ZMK_ACTIVITY_ACTIVE,ZMK_ACTIVITY_IDLE,ZMK_ACTIVITY_SLEEP};
 struct zmk_activity_state_changed{enum zmk_activity_state state;};
+static int rgb_save_rc,widget_save_rc,rgb_saves,widget_saves,plug_during_save,activity_during_save;
 static int event_rc,pm_rc,pre_rc,final_rc,suspends,resumes,arms,offs,irq_depth,submits;
 static bool ready=true,wake=true,wake_enable_ok=true,pm_activity=false,event_activity=false,final_usb=false;
 static int64_t now;
@@ -54,6 +56,7 @@ static struct {unsigned int ENABLE;} spi;
 static int64_t k_uptime_get(void){return now;}
 static uint32_t k_uptime_get_32(void){return (uint32_t)now;}
 static int note_activity(void);
+enum zmk_activity_state zmk_activity_get_state(void);
 static int raise_zmk_activity_state_changed(struct zmk_activity_state_changed e){
  if(e.state==ZMK_ACTIVITY_SLEEP && event_activity){event_activity=false;note_activity();}
  return e.state==ZMK_ACTIVITY_SLEEP?event_rc:0;
@@ -63,7 +66,9 @@ static void k_timer_start(struct k_timer *t,int a,int b){}
 static bool device_is_ready(const struct device *d){return ready;}
 static bool pm_device_wakeup_is_enabled(const struct device *d){return wake;}
 static bool pm_device_wakeup_enable(const struct device *d,bool en){if(wake_enable_ok)wake=en;return wake_enable_ok;}
-static int zmk_pm_suspend_devices(void){suspends++;if(pm_activity){pm_activity=false;note_activity();}return pm_rc;}
+int corne_rgb_flush_settings(void){assert(!irq_depth && zmk_activity_get_state()==ZMK_ACTIVITY_SLEEP);rgb_saves++;return rgb_save_rc;}
+int corne_widget_flush_settings(void){assert(!irq_depth && rgb_saves>=widget_saves+1);widget_saves++;if(plug_during_save)power.USBREGSTATUS=1;if(activity_during_save)note_activity();return widget_save_rc;}
+static int zmk_pm_suspend_devices(void){assert(rgb_saves&&(widget_saves||rgb_save_rc));suspends++;if(pm_activity){pm_activity=false;note_activity();}return pm_rc;}
 static void zmk_pm_resume_devices(void){resumes++;}
 static unsigned int irq_lock(void){assert(irq_depth==0);irq_depth++;return 0;}
 static void irq_unlock(unsigned int key){assert(irq_depth==1);irq_depth--;}
@@ -73,12 +78,13 @@ static void sys_poweroff(void){assert(irq_depth==1);offs++;longjmp(off_jump,1);}
 '''
 BODY = r'''
 static void reset(void){
+ rgb_save_rc=widget_save_rc=rgb_saves=widget_saves=plug_during_save=activity_during_save=0;
  event_rc=pm_rc=pre_rc=final_rc=suspends=resumes=arms=offs=irq_depth=submits=0;
  ready=wake=wake_enable_ok=true;pm_activity=event_activity=final_usb=false;power.USBREGSTATUS=0;now=0;
  memset((void*)&corne_sleep_evidence,0,sizeof(corne_sleep_evidence));
  atomic_set(&activity_state,ZMK_ACTIVITY_ACTIVE);atomic_set(&activity_last_uptime,0);
  activity_epoch=manual_pending=manual_sequence=sleep_transition=0;
- retry_after=retry_epoch=retry_sequence=manual_attempts=0;
+ retry_after=retry_epoch=retry_sequence=manual_attempts=settings_failures=0;
  p0.OUT=0;p0.DIR=1u<<13;spi.ENABLE=0;
 }
 static void work(void){if(setjmp(off_jump)==0)activity_work_handler(&activity_work);else irq_depth=0;}
@@ -91,6 +97,18 @@ int main(void){
  reset();now=3600000;power.USBREGSTATUS=1;work();assert(offs==0&&suspends==0);corne_activity_request_sleep();assert(!manual_pending);
  reset();now=3600000;event_rc=-EIO;work();assert(offs==0&&suspends==0&&corne_sleep_evidence.stage==CORNE_SLEEP_EVENT&&!sleep_transition);
  now+=1000;work();assert(corne_sleep_evidence.attempts==1);now+=14000;event_rc=0;work();assert(offs==1);
+ reset();now=1000;corne_activity_request_sleep();work();assert(offs==1&&rgb_saves==1&&widget_saves==1);
+ reset();now=1000;rgb_save_rc=-EIO;corne_activity_request_sleep();work();assert(!offs&&!suspends&&rgb_saves==1&&widget_saves==1&&corne_sleep_evidence.stage==CORNE_SLEEP_SETTINGS);
+ rgb_save_rc=0;now+=1000;work();assert(offs==1&&rgb_saves==2&&widget_saves==2);
+ reset();now=3600000;widget_save_rc=-EIO;work();assert(!offs&&!suspends&&rgb_saves==1&&widget_saves==1&&corne_sleep_evidence.stage==CORNE_SLEEP_SETTINGS);
+ now+=14999;work();assert(rgb_saves==1);now++;widget_save_rc=0;work();assert(offs==1);
+ reset();now=3600000;rgb_save_rc=-EIO;work();assert(!offs&&!suspends);
+ now+=15000;work();assert(!offs&&!suspends);now+=15000;work();
+ assert(offs==1&&suspends==1&&rgb_saves==3&&corne_sleep_evidence.settings_error==-EIO);
+ reset();now=1000;rgb_save_rc=-EIO;corne_activity_request_sleep();work();
+ now+=1000;work();now+=1000;work();assert(!offs&&!suspends&&!manual_pending&&rgb_saves==3);
+ reset();now=1000;plug_during_save=true;corne_activity_request_sleep();work();assert(!offs&&!suspends&&!manual_pending&&corne_sleep_evidence.stage==CORNE_SLEEP_CANCELLED);
+ reset();now=1000;activity_during_save=true;corne_activity_request_sleep();work();assert(!offs&&!suspends&&!manual_pending&&corne_sleep_evidence.stage==CORNE_SLEEP_CANCELLED);
  reset();now=3600000;pm_rc=-EIO;work();assert(offs==0&&suspends==1&&resumes==1&&corne_sleep_evidence.stage==CORNE_SLEEP_PM);
  now+=14999;work();assert(suspends==1);now++;pm_rc=0;work();assert(offs==1);
  reset();now=3600000;pre_rc=-EBUSY;work();assert(offs==0&&suspends==0&&corne_sleep_evidence.stage==CORNE_SLEEP_MATRIX);
@@ -125,7 +143,7 @@ int main(void){
 
 def activity_test(right):
     src=re.sub(r'^#include .*\n','',(P/'activity_v8.c').read_text(),flags=re.M)
-    run_c(STUB.replace('TEST_RIGHT',str(int(right)))+src+BODY, 'V13 common sleep: '+('right' if right else 'left'))
+    run_c(STUB.replace('TEST_RIGHT',str(int(right)))+src+BODY, 'V15 common sleep + settings barrier: '+('right' if right else 'left'))
 
 BEHAVIOR_STUB = r'''#include <stdint.h>
 #include <stdbool.h>

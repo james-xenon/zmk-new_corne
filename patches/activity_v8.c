@@ -45,10 +45,13 @@ static atomic_t sleep_transition;
 static const struct device *const kscan = DEVICE_DT_GET(DT_CHOSEN(zmk_kscan));
 int corne_kscan_sleep_idle(const struct device *dev);
 int corne_kscan_prepare_system_off(const struct device *dev);
+int corne_rgb_flush_settings(void);
+int corne_widget_flush_settings(void);
 
 #define MAX_IDLE_MS CONFIG_ZMK_IDLE_TIMEOUT
 #define MAX_SLEEP_MS CONFIG_ZMK_IDLE_SLEEP_TIMEOUT
 #define MANUAL_MAX_ATTEMPTS 3U
+#define AUTO_SETTINGS_MAX_ATTEMPTS 3U
 #define RETRY_BUSY_MS 1000
 #define RETRY_FAULT_MS 15000
 
@@ -57,6 +60,7 @@ static int64_t retry_after;
 static atomic_val_t retry_epoch;
 static atomic_val_t retry_sequence;
 static unsigned int manual_attempts;
+static unsigned int settings_failures;
 
 /* Read-only reset evidence, captured before app initialization. Bootloader
  * may have cleared RESETREAS; bits can also be cumulative. Never write a
@@ -65,7 +69,7 @@ static unsigned int manual_attempts;
 enum corne_sleep_stage {
     CORNE_SLEEP_NONE = 0, CORNE_SLEEP_MATRIX = 1, CORNE_SLEEP_EVENT = 2,
     CORNE_SLEEP_WAKE = 3, CORNE_SLEEP_PM = 4, CORNE_SLEEP_FINAL = 5,
-    CORNE_SLEEP_OFF = 6, CORNE_SLEEP_CANCELLED = 7,
+    CORNE_SLEEP_OFF = 6, CORNE_SLEEP_CANCELLED = 7, CORNE_SLEEP_SETTINGS = 8,
 };
 volatile uint32_t corne_boot_resetreas;
 volatile struct corne_sleep_evidence {
@@ -76,6 +80,7 @@ volatile struct corne_sleep_evidence {
     uint32_t rail_out;
     uint32_t rail_dir;
     uint32_t spim3_enable;
+    int settings_error;
 } corne_sleep_evidence;
 
 static int corne_capture_reset_reason(void) {
@@ -204,6 +209,7 @@ void activity_work_handler(struct k_work *work) {
         retry_sequence = sequence;
         retry_after = 0;
         manual_attempts = 0;
+        settings_failures = 0;
     }
 
     if (!usb && (manual || inactivity >= MAX_SLEEP_MS) && k_uptime_get() >= retry_after) {
@@ -213,6 +219,7 @@ void activity_work_handler(struct k_work *work) {
         ++corne_sleep_evidence.attempts;
         corne_sleep_evidence.manual = manual;
         corne_sleep_evidence.error = 0;
+        corne_sleep_evidence.settings_error = 0;
         corne_sleep_evidence.stage = CORNE_SLEEP_MATRIX;
         int rc = corne_kscan_sleep_idle(kscan);
         if (rc != 0) {
@@ -227,6 +234,35 @@ void activity_work_handler(struct k_work *work) {
         rc = set_state(ZMK_ACTIVITY_SLEEP);
         if (rc < 0) {
             goto abort;
+        }
+        if (!sleep_still_due(manual, epoch, sequence)) {
+            stage = CORNE_SLEEP_CANCELLED;
+            rc = -ECANCELED;
+            goto abort;
+        }
+
+        /* CORNE_SLEEP_SETTINGS_V15: flush changed RGB preferences before
+         * suspending flash. The transition blocks new preference mutations
+         * until recovery. Persistent storage faults have a bounded policy. */
+        stage = CORNE_SLEEP_SETTINGS;
+        corne_sleep_evidence.stage = stage;
+        rc = corne_rgb_flush_settings();
+        int widget_rc = corne_widget_flush_settings();
+        if (rc == 0) {
+            rc = widget_rc;
+        }
+        if (rc != 0) {
+            corne_sleep_evidence.settings_error = rc;
+            ++settings_failures;
+            /* A persistent flash fault must not keep an unattended keyboard
+             * awake forever. Manual OFF refuses to discard unsaved changes;
+             * automatic OFF permits the last persisted state after 3 tries. */
+            if (manual || settings_failures < AUTO_SETTINGS_MAX_ATTEMPTS) {
+                goto abort;
+            }
+            LOG_WRN("RGB settings not saved before automatic OFF: %d", rc);
+        } else {
+            settings_failures = 0;
         }
         if (!sleep_still_due(manual, epoch, sequence)) {
             stage = CORNE_SLEEP_CANCELLED;
