@@ -1,0 +1,15 @@
+V16.1 source hotfix; failure from Actions run #863.
+No ARM build or hardware validation in this environment.
+
+OK: patches/rgb_underglow.c, 72255 bytes
+OK: patches/ws2812_widget.c, 75848 bytes
+OK: patches/activity_v8.c, 13568 bytes
+PASS: V16 release baseline compared to every original V15 file
+PASS: generated sources equal ordered fragments; patch pipeline shell syntax valid
+PASS: actual DYA getter code, selected-to-stock mapping, pending bits, invalid IDs, no writes
+PASS: actual source insertion; rejects duplicates, modified protobuf contracts and unrelated paths
+PASS: all 11 logged donor changes excluded; stock Studio BLE/lock kept; custom options only
+PASS: stock manifest pinned, DYA isolated to central candidate, layer-name buffer validated
+
+PASS: all workflow shell syntax checks.
+PASS: all original V16 hardware sources, configs and patch pipeline unchanged.

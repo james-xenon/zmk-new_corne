@@ -111,6 +111,61 @@ def test_contract_and_insertion():
         else: raise AssertionError("Duplicate accessor installation accepted")
     print("PASS: actual source insertion; rejects duplicates, modified protobuf contracts and unrelated paths")
 
+def test_donor_scope():
+    dya=load("prepare_dya")
+    observed = [
+        "app/include/zmk/ble.h", "app/include/zmk/event_manager.h",
+        "app/include/zmk/split/bluetooth/uuid.h", "app/include/zmk/split/central.h",
+        "app/include/zmk/split/transport/types.h", "app/src/ble.c",
+        "app/src/event_manager.c", "app/src/split/Kconfig",
+        "app/src/split/bluetooth/central.c", "app/src/split/bluetooth/service.c",
+        "app/src/split/central.c",
+    ]
+    wanted = ["app/CMakeLists.txt", "app/src/studio/custom_subsystem.c",
+              "app/src/studio/Kconfig", "app/include/zmk/studio/custom.h"]
+    protected = observed+["app/src/studio/core.c","app/src/studio/gatt_rpc_transport.c",
+                          "app/src/studio/uart_rpc_transport.c"]
+    selected, ignored, unknown = dya.classify_donor_paths(wanted+protected)
+    assert selected == wanted and ignored == protected and not unknown
+    assert all(not dya.studio_path(n) for n in protected)
+    assert dya.classify_donor_paths(["app/src/activity.c"])[2]==["app/src/activity.c"]
+    stock = """if ZMK_STUDIO
+if ZMK_STUDIO_RPC
+config ZMK_STUDIO_RPC_TX_BUF_SIZE
+    int "TX"
+    default 64
+
+endif
+
+endif
+"""
+    custom = """config ZMK_STUDIO_RPC_CUSTOM_SUBSYSTEM_PRINT_LIST_ON_START
+    bool "Print"
+    default n
+
+config ZMK_STUDIO_RPC_CUSTOM_SUBSYSTEM_IDENTIFIER_MAX_LEN
+    int "Identifier"
+    default 32
+
+config ZMK_STUDIO_RPC_CUSTOM_SUBSYSTEM_REQUEST_PAYLOAD_MAX_BYTES
+    int "Payload"
+    default 25
+"""
+    donor = """if ZMK_STUDIO
+config ZMK_STUDIO_LOCK_BLE_DIRECT_ADVERTISING_ON_UNLOCK
+    bool "Directed advertising"
+    default y
+if ZMK_STUDIO_RPC
+"""+custom+"\nendif\n\nendif\n"
+    result=dya.merge_custom_kconfig(stock,donor)
+    assert "DIRECT_ADVERTISING" not in result
+    assert result.replace(custom.rstrip().replace("\n\nconfig", "\nconfig")+"\n\n","")==stock
+    try:
+        dya.merge_custom_kconfig(stock,donor.replace("default 25","select OTHER_FEATURE"))
+    except RuntimeError: pass
+    else: raise AssertionError("Unexpected Kconfig directive accepted")
+    print("PASS: all 11 logged donor changes excluded; stock Studio BLE/lock kept; custom options only")
+
 def test_profiles():
     stock=yaml.safe_load((ROOT/"config/west.yml").read_text())["manifest"]
     dya=yaml.safe_load((ROOT/"config/west-dya.yml").read_text())["manifest"]
@@ -134,4 +189,5 @@ if __name__ == "__main__":
     test_original_sources()
     test_accessors()
     test_contract_and_insertion()
+    test_donor_scope()
     test_profiles()

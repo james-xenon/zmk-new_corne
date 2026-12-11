@@ -51,11 +51,92 @@ def proto_contract(text):
     require(not scope and not stmt, "Incomplete protobuf declaration")
     return sorted(result)
 
+# Paths from the actual failed Actions run #863. These changes are NOT
+# applied. Keep the original split, event manager and BLE implementation.
+EXCLUDED_DONOR_PATHS = frozenset({
+    "app/include/zmk/ble.h",
+    "app/include/zmk/event_manager.h",
+    "app/include/zmk/split/bluetooth/uuid.h",
+    "app/include/zmk/split/central.h",
+    "app/include/zmk/split/transport/types.h",
+    "app/src/ble.c",
+    "app/src/event_manager.c",
+    "app/src/split/Kconfig",
+    "app/src/split/bluetooth/central.c",
+    "app/src/split/bluetooth/service.c",
+    "app/src/split/central.c",
+    # Do not take donor transport, lock or standard subsystem changes.
+    "app/src/studio/core.c",
+    "app/include/zmk/studio/core.h",
+    "app/src/studio/core_subsystem.c",
+    "app/src/studio/gatt_rpc_transport.c",
+    "app/src/studio/uart_rpc_transport.c",
+    "app/src/studio/behavior_subsystem.c",
+    "app/src/studio/keymap_subsystem.c",
+    "app/src/studio/msg_framing.c",
+    "app/src/studio/msg_framing.h",
+    "app/src/studio/uuid.h",
+})
+STUDIO_KCONFIG = "app/src/studio/Kconfig"
+CUSTOM_KCONFIG_SYMBOLS = frozenset({
+    "ZMK_STUDIO_RPC_CUSTOM_SUBSYSTEM_PRINT_LIST_ON_START",
+    "ZMK_STUDIO_RPC_CUSTOM_SUBSYSTEM_IDENTIFIER_MAX_LEN",
+    "ZMK_STUDIO_RPC_CUSTOM_SUBSYSTEM_REQUEST_PAYLOAD_MAX_BYTES",
+})
+
 def studio_path(name):
-    return (name.startswith(("app/src/studio/", "app/include/zmk/studio/"))
-            or (name.startswith("app/include/linker/") and
-                re.search(r"studio|rpc", Path(name).name, re.I))
-            or name == "app/CMakeLists.txt")
+    return (
+        name in {
+            "app/CMakeLists.txt",
+            "app/src/studio/CMakeLists.txt",
+            "app/src/studio/custom_subsystem.c",
+            "app/src/studio/rpc.c",
+            "app/include/zmk/studio/rpc.h",
+            STUDIO_KCONFIG,
+        }
+        or (name.startswith("app/include/zmk/studio/")
+            and Path(name).name.startswith("custom")
+            and Path(name).suffix == ".h")
+        or (name.startswith("app/include/linker/")
+            and re.search(r"studio|rpc", Path(name).name, re.I))
+    )
+
+def classify_donor_paths(changed):
+    selected = [n for n in changed if studio_path(n)]
+    ignored = [n for n in changed if n in EXCLUDED_DONOR_PATHS
+               or n == "app/west.yml" or n.startswith("app/tests/")]
+    unexpected = [n for n in changed if n not in selected and n not in ignored]
+    return selected, ignored, unexpected
+
+def merge_custom_kconfig(stock, donor):
+    """Import only the three observed custom-RPC options.
+    Preserve all stock Studio transport and lock settings.
+    """
+    # Custom declarations are top-level within the existing RPC if-block.
+    # Reject unknown config symbols or structural directives in that block.
+    lines = donor.splitlines(keepends=True)
+    matches = []
+    for index, line in enumerate(lines):
+        m = re.fullmatch(r"config (ZMK_STUDIO_RPC_CUSTOM_SUBSYSTEM_[A-Z_]+)\s*", line)
+        if m:
+            matches.append((index, m.group(1)))
+    require({name for _, name in matches} == CUSTOM_KCONFIG_SYMBOLS
+            and len(matches) == len(CUSTOM_KCONFIG_SYMBOLS),
+            "Unexpected custom RPC Kconfig symbols; review donor")
+    blocks = []
+    for index, name in matches:
+        end = index + 1
+        while end < len(lines) and (not lines[end].strip() or lines[end][0].isspace()):
+            end += 1
+        block = "".join(lines[index:end]).rstrip()
+        require(not re.search(r"(?m)^\s*(?:source|rsource|osource|orsource|select|imply|if|endif|menu|endmenu|choice|endchoice)\b", block),
+                "Unexpected custom Kconfig directive in " + name)
+        require(name not in stock, "Custom Kconfig already exists: " + name)
+        blocks.append(block)
+    # Exact v0.3.0 structure: end RPC, then end ZMK_STUDIO.
+    match = re.search(r"(?m)^endif[ \t]*\n[ \t]*\nendif[ \t]*\n?\Z", stock)
+    require(match is not None, "Stock Studio Kconfig ending changed")
+    return stock[:match.start()] + "\n".join(blocks) + "\n\n" + stock[match.start():]
 
 def insert_accessors(zmk):
     c = zmk / "app/src/keymap.c"
@@ -141,13 +222,26 @@ def prepare(base, audit, ref):
         changed = git(zmk, "diff", "--no-renames", "--name-only", "-z", stock, donor, "--", "app").split("\0")
         changed = [n for n in changed if n]
         report["donor_changed_paths"] = changed
-        paths = [n for n in changed if studio_path(n)]
-        # Only Studio code and a reviewed CMake change may be borrowed.
-        other = [n for n in changed if n not in paths and n != "app/west.yml"
-                 and not n.startswith("app/tests/")]
-        report["unported_paths"] = other
+        paths, ignored, other = classify_donor_paths(changed)
+        report["selected_paths"] = paths
+        report["deliberately_unported_paths"] = ignored
+        report["unexpected_paths"] = other
+        # Always retain the actual donor diff in the audit, even if a later
+        # guard stops preparation. It is evidence, not an applied patch.
+        (audit/"donor-app-review.patch").write_bytes(
+            git(zmk, "diff", "--no-renames", "--binary", stock, donor, "--", "app", binary=True))
         save()
-        require(not other, "Donor has unrelated app changes; refusing to import: " + ", ".join(other))
+        require(not other, "Donor has new, unreviewed paths: " + ", ".join(other))
+        print("Deliberately preserving stock/V15 versions of: " + ", ".join(ignored))
+        require(STUDIO_KCONFIG in paths, "Expected custom RPC Kconfig additions not found")
+        paths = [n for n in paths if n != STUDIO_KCONFIG]
+        # Never import the donor's default directed advertising on unlock.
+        kconfig_file = zmk/STUDIO_KCONFIG
+        stock_kconfig = git(zmk, "show", stock+":"+STUDIO_KCONFIG, binary=True)
+        require(kconfig_file.read_bytes() == stock_kconfig, "Stock Studio Kconfig changed")
+        donor_kconfig = git(zmk, "show", donor+":"+STUDIO_KCONFIG)
+        custom_kconfig = merge_custom_kconfig(stock_kconfig.decode(), donor_kconfig)
+        (audit/"studio-kconfig-prepared.txt").write_text(custom_kconfig)
         require("app/CMakeLists.txt" in paths and any(n.startswith("app/src/studio/") for n in paths),
                 "Expected custom RPC source changes not found")
         cmake_old = git(zmk, "show", stock+":app/CMakeLists.txt", binary=True)
@@ -172,6 +266,7 @@ def prepare(base, audit, ref):
         (audit/"studio-backport.patch").write_bytes(patch)
         for args in [("apply","--check","-"), ("apply","-")]:
             subprocess.run(["git","-C",str(zmk),*args], input=patch, check=True)
+        kconfig_file.write_text(custom_kconfig)
         require(b"src/corne_battery_percent/battery_percent.c" in (zmk/"app/CMakeLists.txt").read_bytes(),
                 "V15 battery target was lost")
         # Verify original keymap before adding only the two read-only getters.
@@ -183,6 +278,9 @@ def prepare(base, audit, ref):
         # Candidate-specific configuration is applied only to isolated
         # central config; workflow passes DYA flags on CMake command line.
         report["protected_app_files"] = len(protected)
+        report["protected_app_tree_sha256"] = digest(
+            json.dumps(protected, sort_keys=True).encode("utf-8"))
+        report["preserved_stock_studio_transport"] = True
         report["status"] = "prepared_not_compiled"
         save()
         print("DYA Custom RPC prepared with matching client schema; full ARM build required")

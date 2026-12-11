@@ -1,4 +1,4 @@
-name: Build Corne V16 (stock / DYA candidate)
+name: Build Corne V16.1 (stock / DYA candidate)
 
 on:
   workflow_dispatch:
