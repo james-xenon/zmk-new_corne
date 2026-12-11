@@ -19,6 +19,36 @@ manifest:
       revision: main
       path: modules/zmk-feature-fast-keymap
 
+    - name: zmk-feature-custom-settings
+      url: https://github.com/cormoran/zmk-feature-custom-settings
+      revision: main
+      path: modules/zmk-feature-custom-settings
+
+    - name: zmk-feature-runtime-macro
+      url: https://github.com/cormoran/zmk-feature-runtime-macro
+      revision: main
+      path: modules/zmk-feature-runtime-macro
+
+    - name: zmk-feature-runtime-combo
+      url: https://github.com/cormoran/zmk-feature-runtime-combo
+      revision: main
+      path: modules/zmk-feature-runtime-combo
+
+    - name: zmk-feature-runtime-tapdance
+      url: https://github.com/cormoran/zmk-feature-runtime-tapdance
+      revision: main
+      path: modules/zmk-feature-runtime-tapdance
+
+    - name: zmk-feature-os-detection
+      url: https://github.com/cormoran/zmk-feature-os-detection
+      revision: main
+      path: modules/zmk-feature-os-detection
+
+    - name: zmk-feature-default-layer
+      url: https://github.com/cormoran/zmk-feature-default-layer
+      revision: main
+      path: modules/zmk-feature-default-layer
+
     - name: zmk
       remote: zmkfirmware
       revision: v0.3.0

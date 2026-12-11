@@ -1,0 +1,44 @@
+[
+  {
+    "module": "zmk-feature-custom-settings",
+    "contract": "dya/v18/contracts/cormoran/zmk/custom_settings/custom_settings.proto",
+    "sha256": "bfb46f944f55bd57fb1f805d67f9a7b0fbac21928c0b85e3440c49b45438e43e",
+    "subsystem": "cormoran_custom_settings",
+    "kconfig": "ZMK_CUSTOM_SETTINGS_STUDIO_RPC"
+  },
+  {
+    "module": "zmk-feature-runtime-macro",
+    "contract": "dya/v18/contracts/cormoran/runtime_macro/runtime_macro.proto",
+    "sha256": "a62add95b78d5d3e0cbdadbd2394add0772c020c2a65f362873b5784e3668cba",
+    "subsystem": "cormoran__runtime_macro",
+    "kconfig": "ZMK_RUNTIME_MACRO_STUDIO_RPC"
+  },
+  {
+    "module": "zmk-feature-runtime-combo",
+    "contract": "dya/v18/contracts/cormoran/runtime_combo/runtime_combo.proto",
+    "sha256": "692fc18b87a1f251c1bc999290d798fb21a383ef6da90670090c1a61d5af4b35",
+    "subsystem": "cormoran__runtime_combo",
+    "kconfig": "ZMK_RUNTIME_COMBO_STUDIO_RPC"
+  },
+  {
+    "module": "zmk-feature-runtime-tapdance",
+    "contract": "dya/v18/contracts/cormoran/runtime_tapdance/runtime_tapdance.proto",
+    "sha256": "d689ba2ef691cb1ae759a697fdd89f37319e214ce650f37bd1ec53d070716e1a",
+    "subsystem": "cormoran__runtime_tapdance",
+    "kconfig": "ZMK_RUNTIME_TAPDANCE_STUDIO_RPC"
+  },
+  {
+    "module": "zmk-feature-os-detection",
+    "contract": "dya/v18/contracts/cormoran/os_detection/os_detection.proto",
+    "sha256": "8a8448c225f5c98a71648e437c00cf81503e46bcbdb83a4e21aa4cb96d7044f1",
+    "subsystem": "cormoran__os_detection",
+    "kconfig": "ZMK_OS_DETECTION_STUDIO_RPC"
+  },
+  {
+    "module": "zmk-feature-default-layer",
+    "contract": "dya/v18/contracts/cormoran/default_layer/default_layer.proto",
+    "sha256": "d5581b62292420bc97aa5e467fa7384874d13d51eebb03e3c590e13079546f64",
+    "subsystem": "cormoran__default_layer",
+    "kconfig": null
+  }
+]

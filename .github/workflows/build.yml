@@ -1,4 +1,4 @@
-name: Build Corne V17.1
+name: Build Corne V18
 
 on:
   workflow_dispatch:
@@ -21,7 +21,7 @@ jobs:
         run: |
           set -eu
           python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2'
-          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py; do
+          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py tests/test_v18_host.py; do
             python3 "$test"
           done
 
@@ -101,7 +101,7 @@ jobs:
         uses: actions/cache@v4
         continue-on-error: true
         env:
-          cache_name: cache-zephyr-${{ env.zephyr_version }}-modules-corne-v16-stock
+          cache_name: cache-zephyr-${{ env.zephyr_version }}-modules-corne-v18-stock
         with:
           path: |
             ${{ env.base_dir }}/modules/
@@ -160,6 +160,22 @@ jobs:
         run: |
           python3 "${GITHUB_WORKSPACE}/scripts/prepare_dya.py" --base "$BASE_DIR" --audit "$AUDIT_DIR" --rpc-ref "$DYA_RPC_REF"
 
+      - name: Install V18 runtime features and shared timeout policy
+        if: ${{ contains(matrix.shield, 'eyelash_corne') }}
+        shell: sh -e {0}
+        env:
+          BASE_DIR: ${{ env.base_dir }}
+          AUDIT_DIR: ${{ env.build_dir }}-dya-audit
+          SHIELD: ${{ matrix.shield }}
+        run: |
+          set -eu
+          case "$SHIELD" in
+            eyelash_corne_left) role=left ;;
+            eyelash_corne_right) role=right ;;
+            *) exit 1 ;;
+          esac
+          python3 "${GITHUB_WORKSPACE}/scripts/install_v18.py" --base "$BASE_DIR" --audit "$AUDIT_DIR" --role "$role"
+
       - name: West Zephyr export
         working-directory: ${{ env.base_dir }}
         run: west zephyr-export
@@ -189,12 +205,15 @@ jobs:
           cmp "${GITHUB_WORKSPACE}/patches/ext_power_generic.c" "$zmk_dir/app/src/ext_power_generic.c"
           cmp "${GITHUB_WORKSPACE}/patches/rgb_underglow.c" "$zmk_dir/app/src/rgb_underglow.c"
           widget_file="${{ env.base_dir }}/zmk-ws2812-driver/src/widget.c"
-          cmp "${GITHUB_WORKSPACE}/patches/ws2812_widget.c" "$widget_file"
+          case "$shield" in
+            *eyelash_corne_left*) role=left ;;
+            *eyelash_corne_right*) role=right ;;
+            *) exit 1 ;;
+          esac
+          python3 "${GITHUB_WORKSPACE}/scripts/install_v18.py" --base "${{ env.base_dir }}" --audit "${{ env.build_dir }}-dya-audit" --role "$role" --verify
           grep -Fq "CORNE_V4_LOCAL_BATTERY_ONLY" "$widget_file"
           grep -Fq "CORNE_BATTERY_COLOR_HYSTERESIS_V5" "$widget_file"
           grep -Fq "CORNE_WS2812_POWER_V8" "$widget_file"
-          cmp "${GITHUB_WORKSPACE}/patches/activity_v8.c" "$zmk_dir/app/src/activity.c"
-          cmp "${GITHUB_WORKSPACE}/patches/behavior_ws2812_activity_sync_v8.c" "${{ env.base_dir }}/zmk-ws2812-driver/src/behaviors/behavior_ws2812_activity_sync.c"
           grep -Fq 'CORNE_KSCAN_SYSTEM_OFF_V13' "$zmk_dir/app/module/drivers/kscan/kscan_gpio_matrix.c"
           grep -Fq 'CORNE_VDDH_PRECISION_V12' "$zmk_dir/app/module/drivers/sensor/battery/battery_nrf_vddh.c"
           grep -Fq 'CORNE_UNIFIED_SLEEP_V13' "$zmk_dir/app/src/activity.c"
@@ -354,7 +373,7 @@ jobs:
           BUILD_DIR: ${{ env.build_dir }}
         run: |
           set -eu
-          for option in CONFIG_ZMK_FAST_KEYMAP=y CONFIG_ZMK_FAST_KEYMAP_STUDIO_RPC=y CONFIG_ZMK_FAST_KEYMAP_DEFAULT_LAYER=y CONFIG_ZMK_STUDIO_RPC_RX_BUF_SIZE=512 CONFIG_ZMK_STUDIO_RPC_CUSTOM_SUBSYSTEM_REQUEST_PAYLOAD_MAX_BYTES=192 CONFIG_ZMK_KEYMAP_SETTINGS_STORAGE=y CONFIG_ZMK_KEYMAP_LAYER_NAME_MAX_LEN=32 CONFIG_ZMK_STUDIO_TRANSPORT_BLE=y CONFIG_ZMK_STUDIO_TRANSPORT_UART=y; do
+          for option in CONFIG_ZMK_FAST_KEYMAP=y CONFIG_ZMK_FAST_KEYMAP_STUDIO_RPC=y CONFIG_ZMK_FAST_KEYMAP_DEFAULT_LAYER=y CONFIG_ZMK_STUDIO_RPC_RX_BUF_SIZE=512 CONFIG_ZMK_STUDIO_RPC_CUSTOM_SUBSYSTEM_REQUEST_PAYLOAD_MAX_BYTES=192 CONFIG_ZMK_KEYMAP_SETTINGS_STORAGE=y CONFIG_ZMK_KEYMAP_LAYER_NAME_MAX_LEN=32 CONFIG_ZMK_STUDIO_TRANSPORT_BLE=y CONFIG_ZMK_STUDIO_TRANSPORT_UART=y CONFIG_ZMK_BEHAVIOR_LOCAL_ID_TYPE_SETTINGS_TABLE=y CONFIG_ZMK_CUSTOM_SETTINGS_STUDIO_RPC=y CONFIG_ZMK_RUNTIME_MACRO_STUDIO_RPC=y CONFIG_ZMK_RUNTIME_COMBO_STUDIO_RPC=y CONFIG_ZMK_RUNTIME_TAPDANCE_STUDIO_RPC=y CONFIG_ZMK_OS_DETECTION_STUDIO_RPC=y CONFIG_ZMK_OS_DETECTION_BLE=y CONFIG_ZMK_DEFAULT_LAYER=y; do
             grep -Fxq "$option" "$BUILD_DIR/zephyr/.config"
           done
           # ZMK overrides Zephyr's CONFIG_KERNEL_BIN_NAME to "zmk".
@@ -377,6 +396,14 @@ jobs:
           grep -Fq 'fast_keymap' "$map_file"
           grep -Fq 'zmk_rpc_custom_subsystem_cormoran_rsr' "$map_file"
           grep -Fq 'zmk_rpc_custom_subsystem_cormoran_ble' "$map_file"
+          grep -Fq 'zmk_rpc_custom_subsystem_cormoran_custom_settings' "$map_file"
+          grep -Fq 'zmk_rpc_custom_subsystem_cormoran__runtime_macro' "$map_file"
+          grep -Fq 'zmk_rpc_custom_subsystem_cormoran__runtime_combo' "$map_file"
+          grep -Fq 'zmk_rpc_custom_subsystem_cormoran__runtime_tapdance' "$map_file"
+          grep -Fq 'zmk_rpc_custom_subsystem_cormoran__os_detection' "$map_file"
+          grep -Fq 'zmk_rpc_custom_subsystem_cormoran__default_layer' "$map_file"
+          grep -Fq 'zmk_rpc_custom_subsystem_zmk__settings' "$map_file"
+          grep -Fq 'zmk_rpc_custom_subsystem_zmk__device_info' "$map_file"
           test -s "$BUILD_DIR/zephyr/zmk.elf"
           grep -Eq '^#define DT_N_S_behaviors_S_key_press_CORNE_DYA_FIRST_LABEL[[:space:]]+"kp"$' "$BUILD_DIR/zephyr/include/generated/devicetree_generated.h"
           test -s "$BUILD_DIR/zephyr/zmk.uf2"
@@ -411,6 +438,17 @@ jobs:
               cp -R "$BASE_DIR/zmk/$rel" "$audit/zmk/$rel"
             fi
           done
+          for name in custom-settings runtime-macro runtime-combo runtime-tapdance os-detection default-layer; do
+            module="$BASE_DIR/modules/zmk-feature-$name"
+            if [ -d "$module" ]; then
+              target="$audit/zmk-feature-$name"
+              mkdir -p "$target"
+              git -C "$module" rev-parse HEAD > "$target/commit.txt" || true
+              for rel in src include Kconfig CMakeLists.txt proto zephyr dts west.yml; do
+                if [ -e "$module/$rel" ]; then cp -R "$module/$rel" "$target/"; fi
+              done
+            fi
+          done
           if [ -d "$BUILD_DIR/zephyr" ]; then
             ls -la "$BUILD_DIR/zephyr" > "$BUILD_DIR-dya-audit/build-outputs.txt"
           fi
@@ -434,7 +472,7 @@ jobs:
         if: ${{ always() && matrix.shield == 'eyelash_corne_left' }}
         uses: actions/upload-artifact@v4
         with:
-          name: dya-audit-v17.1
+          name: dya-audit-v18
           path: ${{ env.build_dir }}-dya-audit
           if-no-files-found: warn
 
