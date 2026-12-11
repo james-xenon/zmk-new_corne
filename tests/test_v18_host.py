@@ -196,5 +196,46 @@ def test_rpc():
                 "-I",str(t),"-I",str(fix),"-I",str(SRC),
                 str(fix/("test_"+name+"_rpc.c")),"-o",str(exe)],check=True)
             subprocess.run([str(exe)],check=True)
+
+def test_client_contract_git_eol():
+    # Reproduce V18 CI failure with Windows Git settings, not just an
+    # archive with matching bytes or a repository with autocrlf disabled.
+    with tempfile.TemporaryDirectory() as td:
+        t=Path(td); src=t/"windows"; src.mkdir()
+        write(src/".gitignore",(ROOT/".gitignore").read_bytes())
+        for spec in mod.MODULES:
+            raw=(ROOT/spec["contract"]).read_bytes()
+            lf=raw.replace(b"\r\n",b"\n")
+            crlf=lf.replace(b"\n",b"\r\n")
+            f=src/spec["contract"]
+            write(f,crlf)
+            expected=mod.verify_client_contract(f,spec)
+            write(f,lf)
+            assert mod.verify_client_contract(f,spec)==expected
+            for bad in (lf+b"\n",lf.replace(b" = 1;",b" = 999;",1),b"\xef\xbb\xbf"+lf):
+                assert bad!=lf
+                write(f,bad)
+                try: mod.verify_client_contract(f,spec)
+                except RuntimeError as exc: assert "Modified exact client contract" in str(exc)
+                else: raise AssertionError("Changed protocol accepted")
+            f.unlink()
+            try: mod.verify_client_contract(f,spec)
+            except RuntimeError as exc: assert "Missing exact client contract" in str(exc)
+            else: raise AssertionError("Missing protocol accepted")
+            write(f,crlf)
+        git(src,"init","-q")
+        git(src,"config","core.autocrlf","true")
+        git(src,"add","--all")
+        git(src,"-c","user.name=Test","-c","user.email=test@example.invalid",
+            "commit","-qm","Windows newline regression")
+        clean=t/"linux"
+        subprocess.run(["git","-c","core.autocrlf=false","clone","-q",str(src),str(clean)],check=True)
+        for spec in mod.MODULES:
+            f=clean/spec["contract"]
+            assert b"\r\n" not in f.read_bytes()
+            assert b"\r\n" in (src/spec["contract"]).read_bytes()
+            assert mod.verify_client_contract(f,spec)==mod.verify_client_contract(src/spec["contract"],spec)
+    print("PASS: all six contracts survive Windows CRLF -> Git -> Linux LF; changed/missing content rejected")
+
 if __name__=="__main__":
-    test_install();test_activity(False);test_activity(True);test_rpc();test_workflow()
+    test_client_contract_git_eol();test_install();test_activity(False);test_activity(True);test_rpc();test_workflow()

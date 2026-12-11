@@ -19,6 +19,20 @@ def require(ok,message):
     if not ok: raise RuntimeError(message)
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+def protocol_sha256(data):
+    # Git on Windows may commit CRLF text as LF. Normalize ONLY that
+    # representation, not whitespace, comments, BOM or protobuf fields.
+    return sha(data.replace(b"\r\n",b"\n"))
+
+def verify_client_contract(path,spec):
+    require(path.is_file(),"Missing exact client contract: "+spec["contract"])
+    actual=protocol_sha256(path.read_bytes())
+    require(actual==spec["sha256_lf"],
+            "Modified exact client contract: "+spec["contract"]+
+            " (LF-normalized SHA256 expected "+spec["sha256_lf"]+
+            ", actual "+actual+")")
+    return contract(path.read_text(encoding="utf-8"))
+
 def once(s,old,new):
     require(s.count(old)==1,"Unexpected V18 source anchor: "+old[:100])
     return s.replace(old,new,1)
@@ -50,9 +64,7 @@ def contract(text):
 def inventory():
     for spec in MODULES:
         p=ROOT/spec["contract"]
-        require(p.is_file() and sha(p.read_bytes())==spec["sha256"],
-                "Missing or modified exact client contract: "+spec["contract"])
-        contract(p.read_text())
+        verify_client_contract(p,spec)
     for name in LOCAL_SCHEMAS:
         for suffix in (".proto",".options"):
             p=SRC/"proto"/(name+suffix)
@@ -73,7 +85,7 @@ def validate_modules(base,audit):
              "contract":spec["contract"]}
         report.append(row)
         evidence.write_text(json.dumps(report,indent=2)+"\n")
-        expected=contract((ROOT/spec["contract"]).read_text())
+        expected=verify_client_contract(ROOT/spec["contract"],spec)
         matches=[]
         for proto in sorted((module/"proto").rglob("*.proto")):
             try:
