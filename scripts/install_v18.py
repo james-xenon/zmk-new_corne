@@ -283,6 +283,10 @@ def install(base,audit,central):
         validate_modules(base,audit)
         # No global shim or replacement of stock ZMK layer/endpoint functions.
         edits.update(default_layer_edits(base))
+        # Inspect the real Zephyr API and all six module CMake registrations.
+        # Preserve actual linker scripts; only port verified ROM iterables.
+        from port_v18_linker import plan as linker_plan
+        edits.update(linker_plan(base,[m["module"] for m in MODULES],audit))
         zmk=base/"zmk"
         messages=base/"modules/msgs/zmk-studio-messages"
         # Keep the user's behavior settings-table mapping. Some upstream

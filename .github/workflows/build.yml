@@ -1,4 +1,4 @@
-name: Build Corne V18.2
+name: Build Corne V18.3
 
 on:
   workflow_dispatch:
@@ -426,7 +426,7 @@ jobs:
               cp -R "$fast/$rel" "$audit/fast-keymap/"
             fi
           done
-          for rel in scripts/dts/gen_defines.py include/zephyr/devicetree.h; do
+          for rel in scripts/dts/gen_defines.py include/zephyr/devicetree.h cmake/modules/extensions.cmake; do
             if [ -f "$BASE_DIR/zephyr/$rel" ]; then
               mkdir -p "$audit/zephyr/$(dirname "$rel")"
               cp "$BASE_DIR/zephyr/$rel" "$audit/zephyr/$rel"
@@ -472,7 +472,7 @@ jobs:
         if: ${{ always() && matrix.shield == 'eyelash_corne_left' }}
         uses: actions/upload-artifact@v4
         with:
-          name: dya-audit-v18.2
+          name: dya-audit-v18.3
           path: ${{ env.build_dir }}-dya-audit
           if-no-files-found: warn
 

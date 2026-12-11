@@ -2,11 +2,13 @@
 # Host tests of actual transformed V15 source; not an ARM/module build.
 from pathlib import Path
 import importlib.util
+import sys
 import json, re, subprocess, tempfile
 import yaml
 from test_v13_host import STUB, BODY
 from test_v12_host import run_c
 ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/"scripts"))
 SRC=ROOT/"dya/v18"
 spec=importlib.util.spec_from_file_location("install_v18",ROOT/"scripts/install_v18.py")
 mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
@@ -168,6 +170,86 @@ static int zmk_keymap_layer_deactivate(zmk_keymap_layer_id_t id){disabled=id;ret
         else:raise AssertionError("Ambiguous default layer schema accepted")
     print("PASS: V18.2 known Default Layer call forms compiled against 0.3.0-shaped interfaces; strict schema diagnostics")
 
+
+LEGACY_LINKER_API = r"""
+function(zephyr_linker_sources location)
+  if("${location}" STREQUAL "SECTIONS")
+    set(snippet_path "rom")
+  elseif("${location}" STREQUAL "RAM_SECTIONS")
+    set(snippet_path "ram_noinit")
+  elseif("${location}" STREQUAL "DATA_SECTIONS")
+    set(snippet_path "ram_data")
+  else()
+    message(FATAL_ERROR "Must choose valid location for linker snippet.")
+  endif()
+  foreach(file IN LISTS ARGN)
+    if(NOT EXISTS "${CMAKE_CURRENT_LIST_DIR}/${file}")
+      message(FATAL_ERROR "Missing snippet")
+    endif()
+    file(APPEND "${CMAKE_CURRENT_LIST_DIR}/result.txt" "${snippet_path}:${file}\n")
+  endforeach()
+endfunction()
+"""
+ROM_SNIPPET = r"""
+/* Read-only descriptors */
+#include <zephyr/linker/iterable_sections.h>
+ITERABLE_SECTION_ROM(corne_fixture_descriptor, Z_LINK_ITERABLE_SUBALIGN)
+"""
+RAM_SNIPPET = "ITERABLE_SECTION_RAM(corne_fixture_record, 4)\n"
+MODULE_CMAKE = """# zephyr_linker_sources(ROM_SECTIONS comment.ld)
+zephyr_linker_sources(ROM_SECTIONS include/linker/rom.ld)
+zephyr_linker_sources(DATA_SECTIONS include/linker/ram.ld)
+"""
+def test_linker_port():
+    from port_v18_linker import plan, locations, rom_only
+    assert locations(LEGACY_LINKER_API)=={"SECTIONS","RAM_SECTIONS","DATA_SECTIONS"}
+    assert rom_only(ROM_SNIPPET)
+    assert not rom_only(RAM_SNIPPET)
+    assert not rom_only(ROM_SNIPPET+RAM_SNIPPET)
+    assert not rom_only(ROM_SNIPPET+"\n#include <unreviewed.h>\n")
+    assert not rom_only("/* ITERABLE_SECTION_ROM(x,4) */")
+    with tempfile.TemporaryDirectory() as td:
+        t=Path(td); base=t/"base";audit=t/"audit";audit.mkdir()
+        ext=base/"zephyr/cmake/modules/extensions.cmake"
+        write(ext,LEGACY_LINKER_API)
+        module=base/"modules/zmk-feature-custom-settings"
+        cmake=module/"CMakeLists.txt"
+        write(cmake,MODULE_CMAKE)
+        rom=module/"include/linker/rom.ld"
+        ram=module/"include/linker/ram.ld"
+        write(rom,ROM_SNIPPET);write(ram,RAM_SNIPPET)
+        wrapper=module/"configure.cmake"
+        write(wrapper,'include("'+str(ext)+'")\ninclude("${CMAKE_CURRENT_LIST_DIR}/CMakeLists.txt")\n')
+        def configure():
+            return subprocess.run(["cmake","-P",str(wrapper)],capture_output=True,text=True)
+        before=configure()
+        assert before.returncode and "Must choose valid location" in before.stderr
+        edits=plan(base,["zmk-feature-custom-settings"],audit)
+        assert set(edits)=={cmake}
+        assert edits[cmake].decode()==MODULE_CMAKE.replace(
+            "ROM_SECTIONS include/linker/rom.ld","SECTIONS include/linker/rom.ld")
+        assert cmake.read_text()==MODULE_CMAKE # plan performs no writes
+        cmake.write_bytes(edits[cmake])
+        after=configure()
+        assert after.returncode==0,after.stderr
+        assert (module/"result.txt").read_text()=="rom:include/linker/rom.ld\nram_data:include/linker/ram.ld\n"
+        assert rom.read_text()==ROM_SNIPPET and ram.read_text()==RAM_SNIPPET
+        assert plan(base,["zmk-feature-custom-settings"],audit)=={}
+        # Unsupported/mixed scripts must never be mapped to a different region.
+        cmake.write_text(MODULE_CMAKE)
+        rom.write_text(ROM_SNIPPET+RAM_SNIPPET)
+        try: plan(base,["zmk-feature-custom-settings"],audit)
+        except RuntimeError as exc: assert "body needs review" in str(exc)
+        else: raise AssertionError("Mixed ROM/RAM snippet was accepted")
+        assert cmake.read_text()==MODULE_CMAKE
+        rom.write_text(ROM_SNIPPET)
+        cmake.write_text(MODULE_CMAKE.replace("ROM_SECTIONS include/linker/rom.ld",
+                                             "UNKNOWN_SECTIONS include/linker/rom.ld"))
+        try: plan(base,["zmk-feature-custom-settings"],audit)
+        except RuntimeError as exc: assert "Unsupported linker location" in str(exc)
+        else: raise AssertionError("Unknown section was accepted")
+    print("PASS: actual CMake fixture reproduces unsupported ROM_SECTIONS; verified port; RAM and snippet bytes untouched; rejects mixed/unknown sections")
+
 def fixture_base(base,central):
     for target,original in (
         ("zmk/app/src/activity.c","patches/activity_v8.c"),
@@ -176,6 +258,11 @@ def fixture_base(base,central):
          "patches/behavior_ws2812_activity_sync_v8.c")):
         write(base/target,(ROOT/original).read_bytes())
     if not central: return
+    write(base/"zephyr/cmake/modules/extensions.cmake",LEGACY_LINKER_API)
+    custom=base/"modules/zmk-feature-custom-settings"
+    write(custom/"CMakeLists.txt",MODULE_CMAKE)
+    write(custom/"include/linker/rom.ld",ROM_SNIPPET)
+    write(custom/"include/linker/ram.ld",RAM_SNIPPET)
     for name in ("eyelash_corne.keymap","eyelash_corne.conf"):
         write(base/"config"/name,(ROOT/"config"/name).read_bytes())
     write(base/"zmk/app/CMakeLists.txt",
@@ -327,4 +414,4 @@ def test_client_contract_git_eol():
     print("PASS: all six contracts survive Windows CRLF -> Git -> Linux LF; changed/missing content rejected")
 
 if __name__=="__main__":
-    test_client_contract_git_eol();test_default_layer_port();test_install();test_activity(False);test_activity(True);test_rpc();test_workflow()
+    test_client_contract_git_eol();test_default_layer_port();test_linker_port();test_install();test_activity(False);test_activity(True);test_rpc();test_workflow()
