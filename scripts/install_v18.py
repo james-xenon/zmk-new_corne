@@ -203,6 +203,20 @@ def verify(base,central):
                 "V20 integrated power source mismatch: "+str(path))
     print("V20 integrated activity, widget and runtime limits verified; no second source rewrite")
 
+def config_revision(checkout=ROOT):
+    """Read the actual checked-out revision inside a GitHub Actions container.
+
+    actions/checkout may have a different HOME and UID from later shell
+    steps. Trust only this explicit configuration checkout for this Git
+    invocation; do not change global Git configuration or dependency trust.
+    """
+    checkout=Path(checkout).resolve(strict=True)
+    revision=subprocess.check_output(
+        ["git","-c","safe.directory="+str(checkout),"-C",str(checkout),
+         "rev-parse","--verify","HEAD^{commit}"],text=True).strip()
+    require(re.fullmatch(r"[0-9a-f]{40}",revision),"Invalid configuration revision")
+    return revision
+
 def version_header(revision):
     require(isinstance(revision,str) and re.fullmatch(r"[0-9a-f]{40}",revision),
             "Expected a full Git revision for the Corne configuration")
@@ -318,7 +332,7 @@ if __name__=="__main__":
     args=ap.parse_args()
     central=args.role=="left"
     from port_v18_5 import plan as compat_plan, verify as compat_verify
-    revision=git(ROOT,"rev-parse","HEAD")
+    revision=config_revision()
     if args.verify:
         verify(args.base,central)
     else:

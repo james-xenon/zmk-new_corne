@@ -116,6 +116,58 @@ def installer_checks():
         else: raise AssertionError("Invalid revision accepted")
     print("PASS: integrated files checked before DYA install; right remains read-only; revision validation")
 
+def container_revision_checks():
+    import os
+    import shutil
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory() as td:
+        temp=Path(td)
+        checkout=temp/"configuration checkout"
+        checkout.mkdir()
+        # Only the production inputs needed by the actual installer CLI.
+        for directory in ("scripts","dya","patches"):
+            shutil.copytree(ROOT/directory,checkout/directory,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        global_config=temp/"isolated.gitconfig"
+        env={**os.environ,"GIT_CONFIG_NOSYSTEM":"1",
+             "GIT_CONFIG_GLOBAL":str(global_config)}
+        env.pop("GIT_TEST_ASSUME_DIFFERENT_OWNER",None)
+        subprocess.run(["git","init","-q",str(checkout)],env=env,check=True)
+        subprocess.run(["git","-C",str(checkout),"-c","user.name=Fixture",
+            "-c","user.email=fixture@example.invalid","commit","--allow-empty",
+            "-qm","configuration fixture"],env=env,check=True)
+        expected=subprocess.check_output(["git","-C",str(checkout),"rev-parse","HEAD"],
+                                         env=env,text=True).strip()
+        # Exercise Git's own dubious-ownership check rather than mocking its
+        # result or disabling its safety check globally.
+        env["GIT_TEST_ASSUME_DIFFERENT_OWNER"]="1"
+        old=subprocess.run(["git","-C",str(checkout),"rev-parse","HEAD"],
+                           env=env,capture_output=True,text=True)
+        assert old.returncode!=0 and "dubious ownership" in old.stderr
+        with patch.dict(os.environ,env,clear=True):
+            assert install.config_revision(checkout)==expected
+
+        base=temp/"base"
+        audit=temp/"audit"
+        for path,data in install.power_sources(base).items():
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes(data)
+        command=[sys.executable,str(checkout/"scripts/install_v18.py"),
+                 "--base",str(base),"--audit",str(audit),"--role","right"]
+        subprocess.run(command,env=env,check=True)
+        subprocess.run(command+["--verify"],env=env,check=True)
+        actual=json.loads((audit/"v20-integrated-sources.json").read_text())
+        assert actual["config_revision"]==expected
+        assert json.loads((audit/"v18-source-changes.json").read_text())==[]
+        # The scoped exception must not modify global Git configuration.
+        assert not global_config.exists()
+        still_denied=subprocess.run(["git","-C",str(checkout),"rev-parse","HEAD"],
+                                     env=env,capture_output=True,text=True)
+        assert still_denied.returncode!=0
+    print("PASS: real Git dubious-ownership reproduction, scoped revision lookup and production installer CLI")
+
+
 def workflow_checks():
     workflow=yaml.safe_load((ROOT/".github/workflows/build.yml").read_text())
     assert workflow["name"]=="Build Corne V20"
@@ -167,4 +219,5 @@ def workflow_checks():
 if __name__=="__main__":
     source_equivalence()
     installer_checks()
+    container_revision_checks()
     workflow_checks()
