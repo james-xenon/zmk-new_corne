@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Host tests of actual transformed V15 source; not an ARM/module build.
+# Host tests of active integrated power and DYA sources; not an ARM/module build.
 from pathlib import Path
 import importlib.util
 import sys
@@ -12,6 +12,7 @@ sys.path.insert(0,str(ROOT/"scripts"))
 SRC=ROOT/"dya/v18"
 spec=importlib.util.spec_from_file_location("install_v18",ROOT/"scripts/install_v18.py")
 mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+TEST_REVISION="0123456789abcdef0123456789abcdef01234567"
 def write(path,data):
     path.parent.mkdir(parents=True,exist_ok=True)
     if isinstance(data,str): path.write_text(data)
@@ -251,12 +252,8 @@ def test_linker_port():
     print("PASS: actual CMake fixture reproduces unsupported ROM_SECTIONS; verified port; RAM and snippet bytes untouched; rejects mixed/unknown sections")
 
 def fixture_base(base,central):
-    for target,original in (
-        ("zmk/app/src/activity.c","patches/activity_v8.c"),
-        ("zmk-ws2812-driver/src/widget.c","patches/ws2812_widget.c"),
-        ("zmk-ws2812-driver/src/behaviors/behavior_ws2812_activity_sync.c",
-         "patches/behavior_ws2812_activity_sync_v8.c")):
-        write(base/target,(ROOT/original).read_bytes())
+    for target,source in mod.power_sources(base).items():
+        write(target,source)
     if not central: return
     write(base/"zephyr/cmake/modules/extensions.cmake",LEGACY_LINKER_API)
     custom=base/"modules/zmk-feature-custom-settings"
@@ -303,10 +300,16 @@ def test_install():
     with tempfile.TemporaryDirectory() as td:
         base=Path(td)/"base";audit=Path(td)/"audit"
         fixture_base(base,True)
-        mod.install(base,audit,True)
+        snapshot={p:p.read_bytes() for p in mod.power_sources(base)}
+        mod.install(base,audit,True,revision=TEST_REVISION)
+        assert all(p.read_bytes()==data for p,data in snapshot.items())
         mod.verify(base,True)
         changes=json.loads((audit/"v18-source-changes.json").read_text())
-        assert len(changes)>=13
+        changed={row["path"] for row in changes}
+        assert changed.isdisjoint(str(p.relative_to(base)) for p in snapshot)
+        assert "zmk/app/src/studio/corne_build_version.h" in changed
+        assert (base/"zmk/app/src/studio/corne_build_version.h").read_bytes()==mod.version_header(TEST_REVISION)
+        assert len(changes)>=12
         key=(base/"config/eyelash_corne.keymap").read_text()
         assert key.replace("#include <behaviors/runtime_macro.dtsi>\n","").replace(
             "#include <behaviors/runtime_tapdance.dtsi>\n","").replace("#include <behaviors/default_layer.dtsi>\n","")==(
@@ -322,7 +325,10 @@ def test_install():
             assert opt in settings
     with tempfile.TemporaryDirectory() as td:
         base=Path(td)/"base";audit=Path(td)/"audit";fixture_base(base,False)
-        mod.install(base,audit,False);mod.verify(base,False)
+        snapshot={p:p.read_bytes() for p in mod.power_sources(base)}
+        mod.install(base,audit,False,revision=TEST_REVISION);mod.verify(base,False)
+        assert json.loads((audit/"v18-source-changes.json").read_text())==[]
+        assert all(p.read_bytes()==data for p,data in snapshot.items())
         assert not (base/"zmk/app/src/studio/corne_v18_settings_rpc.c").exists()
         assert (base/"zmk-ws2812-driver/src/widget.c").read_bytes()==(ROOT/"patches/ws2812_widget.c").read_bytes()
     with tempfile.TemporaryDirectory() as td:
@@ -330,7 +336,7 @@ def test_install():
         bad=base/"modules"/mod.MODULES[0]["module"]/"proto/fixture.proto"
         bad.write_text(bad.read_text().replace("bytes bytes_value = 1;","bytes bytes_value = 99;",1))
         before=(base/"zmk/app/src/activity.c").read_bytes()
-        try: mod.install(base,audit,True)
+        try: mod.install(base,audit,True,revision=TEST_REVISION)
         except RuntimeError as e: assert "contract mismatch" in str(e)
         else: raise AssertionError("Mismatched module passed")
         assert (base/"zmk/app/src/activity.c").read_bytes()==before
@@ -339,8 +345,8 @@ def test_workflow():
     wf=yaml.safe_load((ROOT/".github/workflows/build.yml").read_text())
     assert wf[True]["workflow_dispatch"] is None
     names=[s["name"] for s in wf["jobs"]["build"]["steps"]]
-    assert names.index("Install V18 runtime features and shared timeout policy")>names.index("Prepare DYA Custom RPC and Fast Keymap")
-    assert names.index("Install V18 runtime features and shared timeout policy")<names.index("West Zephyr export")
+    assert names.index("Install DYA runtime features and verify integrated sources")>names.index("Prepare DYA Custom RPC and Fast Keymap")
+    assert names.index("Install DYA runtime features and verify integrated sources")<names.index("West Zephyr export")
     assert wf["jobs"]["merge"]["steps"][0]["with"]["name"]=="firmware"
     assert len(yaml.safe_load((ROOT/"build.yaml").read_text())["include"])==4
     for n in [m["contract"] for m in mod.MODULES]+[
@@ -361,6 +367,7 @@ def test_rpc():
                   "zmk/studio/corne_studio_v17.h","zmk/ble.h","pb_decode.h","pb_encode.h"):
             write(t/h,'#include "rpc_api.h"\n')
         write(t/"zmk/corne_v18_limits.h",(SRC/"corne_v18_limits.h").read_bytes())
+        write(t/"corne_build_version.h",mod.version_header(TEST_REVISION))
         for name in mod.LOCAL_SCHEMAS:
             proto=SRC/"proto"/(name+".proto")
             write(t/"proto"/(name+".pb.h"),

@@ -6,7 +6,8 @@
       "firmware/rgb/20_renderer_and_rail.inc",
       "firmware/rgb/30_settings_and_api.inc"
     ],
-    "v15_sha256": "f11e320ec04b053f6825c9bec307d6d7a714da20f3c82485e305adc6d31d7303"
+    "v15_sha256": "f11e320ec04b053f6825c9bec307d6d7a714da20f3c82485e305adc6d31d7303",
+    "v18_5_final_sha256": "f11e320ec04b053f6825c9bec307d6d7a714da20f3c82485e305adc6d31d7303"
   },
   "patches/ws2812_widget.c": {
     "parts": [
@@ -17,7 +18,8 @@
       "firmware/widget/40_layer_events.inc",
       "firmware/widget/50_battery_and_init.inc"
     ],
-    "v15_sha256": "b3fe1da30d00b387aee0feaa2684a965dd43256e0f51a43200057f7d19e5bf1c"
+    "v15_sha256": "b3fe1da30d00b387aee0feaa2684a965dd43256e0f51a43200057f7d19e5bf1c",
+    "v18_5_final_sha256": "43a454c8be11d10d54d30ee64f9b08e0f1d7f2d2a31faf6ba17fc7b0635fee6b"
   },
   "patches/activity_v8.c": {
     "parts": [
@@ -25,6 +27,14 @@
       "firmware/activity/10_sleep_state_machine.inc",
       "firmware/activity/20_entrypoints.inc"
     ],
-    "v15_sha256": "58965126689f100e031c3483779dfc67b4e0d57d708d9fffe25c374f7c0f262a"
+    "v15_sha256": "58965126689f100e031c3483779dfc67b4e0d57d708d9fffe25c374f7c0f262a",
+    "v18_5_final_sha256": "240aca8fdc16ec51d04fb5d161c11d2c0a090e5e057072401b7c03a1428f9fd5"
+  },
+  "patches/behavior_ws2812_activity_sync_v8.c": {
+    "parts": [
+      "firmware/activity/30_remote_sync.c"
+    ],
+    "v15_sha256": "a1de17b122f039da9158cf5e674d31892d006d590890a6433409f3ce53cde865",
+    "v18_5_final_sha256": "2e3d7ffe90aa93e02d0b67dc5acd78aef3f0397768ec265cc0f518b7c977f29c"
   }
 }

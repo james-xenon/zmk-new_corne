@@ -8,6 +8,7 @@
 #include <pb_decode.h>
 #include <pb_encode.h>
 #include <proto/zmk/device_info/device_info.pb.h>
+#include "corne_build_version.h"
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 static struct zmk_rpc_custom_subsystem_meta meta={
     .ui_urls=NULL,.ui_urls_count=0,.security=ZMK_STUDIO_RPC_HANDLER_UNSECURED};
@@ -28,8 +29,8 @@ static bool handle_info(const zmk_custom_CallRequest *raw,pb_callback_t *encode)
     info->has_build=true;info->has_hardware=true;info->has_zmk_config=true;info->has_runtime=true;
     COPY_STR(info->build.zmk_version,"0.3.0");
     info->build.zmk_dirty=true;
-    COPY_STR(info->build.zmk_config_version,"Corne V18");
-    COPY_STR(info->build.module_version,"Corne V18");
+    COPY_STR(info->build.zmk_config_version,CORNE_CONFIG_VERSION);
+    COPY_STR(info->build.module_version,CORNE_MODULE_VERSION);
     COPY_STR(info->build.zephyr_version,"3.5.0");
     COPY_STR(info->build.board,CONFIG_BOARD);
     /* Known physical nRF52840 capacity, not free heap or app partition size.

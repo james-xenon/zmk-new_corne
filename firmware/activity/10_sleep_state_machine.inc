@@ -1,12 +1,12 @@
 static bool sleep_still_due(bool manual, atomic_val_t epoch, atomic_val_t sequence) {
-    if (is_usb_power_present() || atomic_get(&activity_epoch) != epoch ||
+    if (is_usb_power_present() || atomic_get(&corne_limits_writing) || atomic_get(&activity_epoch) != epoch ||
         zmk_activity_get_state() != ZMK_ACTIVITY_SLEEP) {
         return false;
     }
     if (manual) {
         return atomic_get(&manual_pending) && atomic_get(&manual_sequence) == sequence;
     }
-    return !atomic_get(&manual_pending) && inactive_ms() >= MAX_SLEEP_MS;
+    return !atomic_get(&manual_pending) && corne_v18_sleep_due(corne_v18_get_limits(),inactive_ms());
 }
 
 static void recover_aborted_sleep(void) {
@@ -14,7 +14,7 @@ static void recover_aborted_sleep(void) {
     /* Re-emit ACTIVE after PM resume even if an event arrived during sleep.
      * It can restart ADC/RGB which were deliberately blocked in transition. */
     (void)set_state(ZMK_ACTIVITY_IDLE);
-    if (inactive_ms() <= MAX_IDLE_MS) {
+    if (!corne_v18_idle_due(corne_v18_get_limits(),inactive_ms())) {
         (void)set_state(ZMK_ACTIVITY_ACTIVE);
     }
 }
@@ -48,7 +48,10 @@ void activity_work_handler(struct k_work *work) {
     }
     bool manual = atomic_get(&manual_pending) != 0;
     uint32_t inactivity = inactive_ms();
+    struct corne_v18_limits limits=corne_limits;
+    bool limits_writing=atomic_get(&corne_limits_writing)!=0;
     irq_unlock(key);
+    if (limits_writing) return;
 
     if (retry_epoch != epoch || retry_sequence != sequence) {
         retry_epoch = epoch;
@@ -58,7 +61,7 @@ void activity_work_handler(struct k_work *work) {
         settings_failures = 0;
     }
 
-    if (!usb && (manual || inactivity >= MAX_SLEEP_MS) && k_uptime_get() >= retry_after) {
+    if (!usb && (manual || corne_v18_sleep_due(limits,inactivity)) && k_uptime_get() >= retry_after) {
         if (manual) {
             ++manual_attempts;
         }
@@ -163,11 +166,15 @@ void activity_work_handler(struct k_work *work) {
         defer_sleep(manual, epoch, sequence, stage, rc);
         return;
     }
-    if (inactivity > MAX_IDLE_MS && inactive_ms() > MAX_IDLE_MS) {
+    if (corne_v18_idle_due(limits,inactivity) &&
+        corne_v18_idle_due(corne_v18_get_limits(),inactive_ms())) {
         (void)set_state(ZMK_ACTIVITY_IDLE);
-        if (inactive_ms() <= MAX_IDLE_MS) {
+        if (!corne_v18_idle_due(corne_v18_get_limits(),inactive_ms())) {
             (void)set_state(ZMK_ACTIVITY_ACTIVE);
         }
+    } else if (zmk_activity_get_state()==ZMK_ACTIVITY_IDLE &&
+               !corne_v18_idle_due(corne_v18_get_limits(),inactive_ms())) {
+        (void)set_state(ZMK_ACTIVITY_ACTIVE);
     }
 }
 K_WORK_DEFINE(activity_work, activity_work_handler);

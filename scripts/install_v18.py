@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Install the V18 candidate without replacing the V15 power implementation.
+"""Install DYA runtime modules on the integrated Corne V20 source tree.
 
-The runtime-feature repositories are checked against the exact DYA client
-protobuf contracts before being enabled. No silent fallback to another ZMK.
+V18.5 compatibility and exact client protobuf checks remain unchanged.
+The hardware phase already installed the final power implementation.
 """
 import argparse
 import hashlib
@@ -176,112 +176,50 @@ def default_layer_edits(base):
     return edits
 
 def activity_source():
-    s=(ROOT/"patches/activity_v8.c").read_text()
-    s=once(s,"#include <errno.h>\n","#include <errno.h>\n#include <string.h>\n"
-        "#include <zephyr/settings/settings.h>\n#include <zmk/corne_v18_limits.h>\n")
-    s=once(s,"#define MAX_IDLE_MS CONFIG_ZMK_IDLE_TIMEOUT\n"
-             "#define MAX_SLEEP_MS CONFIG_ZMK_IDLE_SLEEP_TIMEOUT\n",
-             '#include "corne_v18_activity.inc"\n')
-    s=once(s,"if (is_usb_power_present() || atomic_get(&activity_epoch) != epoch ||",
-             "if (is_usb_power_present() || atomic_get(&corne_limits_writing) || "
-             "atomic_get(&activity_epoch) != epoch ||")
-    s=once(s,"return !atomic_get(&manual_pending) && inactive_ms() >= MAX_SLEEP_MS;",
-             "return !atomic_get(&manual_pending) && "
-             "corne_v18_sleep_due(corne_v18_get_limits(),inactive_ms());")
-    # This is evaluated outside the final IRQ lock in recover_aborted_sleep.
-    # A pair snapshot avoids mixing two updates.
-    s=once(s,"if (inactive_ms() <= MAX_IDLE_MS) {\n        (void)set_state(ZMK_ACTIVITY_ACTIVE);\n    }",
-             "if (!corne_v18_idle_due(corne_v18_get_limits(),inactive_ms())) {\n"
-             "        (void)set_state(ZMK_ACTIVITY_ACTIVE);\n    }")
-    s=once(s,"uint32_t inactivity = inactive_ms();\n    irq_unlock(key);",
-             "uint32_t inactivity = inactive_ms();\n"
-             "    struct corne_v18_limits limits=corne_limits;\n"
-             "    bool limits_writing=atomic_get(&corne_limits_writing)!=0;\n"
-             "    irq_unlock(key);\n"
-             "    if (limits_writing) return;")
-    s=once(s,"(manual || inactivity >= MAX_SLEEP_MS)",
-             "(manual || corne_v18_sleep_due(limits,inactivity))")
-    s=once(s,"if (inactivity > MAX_IDLE_MS && inactive_ms() > MAX_IDLE_MS) {\n"
-             "        (void)set_state(ZMK_ACTIVITY_IDLE);\n"
-             "        if (inactive_ms() <= MAX_IDLE_MS) {\n"
-             "            (void)set_state(ZMK_ACTIVITY_ACTIVE);\n"
-             "        }\n"
-             "    }",
-             "if (corne_v18_idle_due(limits,inactivity) &&\n"
-             "        corne_v18_idle_due(corne_v18_get_limits(),inactive_ms())) {\n"
-             "        (void)set_state(ZMK_ACTIVITY_IDLE);\n"
-             "        if (!corne_v18_idle_due(corne_v18_get_limits(),inactive_ms())) {\n"
-             "            (void)set_state(ZMK_ACTIVITY_ACTIVE);\n"
-             "        }\n"
-             "    } else if (zmk_activity_get_state()==ZMK_ACTIVITY_IDLE &&\n"
-             "               !corne_v18_idle_due(corne_v18_get_limits(),inactive_ms())) {\n"
-             "        (void)set_state(ZMK_ACTIVITY_ACTIVE);\n"
-             "    }")
-    require("MAX_IDLE_MS" not in s and "MAX_SLEEP_MS" not in s,"Stale fixed timeout")
-    return s.encode()
+    """The maintained activity source already includes the V18 runtime policy."""
+    return (ROOT/"patches/activity_v8.c").read_bytes()
 
-def sync_source():
-    s=(ROOT/"patches/behavior_ws2812_activity_sync_v8.c").read_text()
-    s=once(s,"#include <zmk/behavior.h>\n",
-            "#include <zmk/behavior.h>\n#include <zmk/corne_v18_limits.h>\n")
-    anchor="    ARG_UNUSED(event);\n\n    /* param1 = 0"
-    s=once(s,anchor,
-           "    ARG_UNUSED(event);\n"
-           "    if (binding->param1 & CORNE_V18_SYNC_TAG) {\n"
-           "#if IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)\n"
-           "        if (corne_activity_remote_allowed()) {\n"
-           "            (void)corne_v18_receive_limits(binding->param1,binding->param2);\n"
-           "        }\n"
-           "#endif\n"
-           "        return ZMK_BEHAVIOR_OPAQUE;\n"
-           "    }\n\n    /* param1 = 0")
-    return s.encode()
+def power_sources(base):
+    """Final sources installed once in the hardware phase.
 
-def widget_source(central):
-    original=(ROOT/"patches/ws2812_widget.c").read_bytes()
-    if not central: return original
-    s=original.decode()
-    s=once(s,"void corne_right_layers_resync(void);\nvoid corne_right_layers_resync(void) {",
-             "void corne_v18_schedule_sync(void);\n"
-             "void corne_right_layers_resync(void);\nvoid corne_right_layers_resync(void) {\n"
-             "    corne_v18_schedule_sync();")
-    return s.encode()
-
-def transformed(base,central):
+    The widget's timeout-sync call is inside the pre-existing central-only
+    #if guard. Both shields use the same source; the peripheral never
+    compiles or links that call.
+    """
     zmk=base/"zmk"
     widget=base/"zmk-ws2812-driver/src"
     return {
         zmk/"app/src/activity.c":activity_source(),
-        widget/"behaviors/behavior_ws2812_activity_sync.c":sync_source(),
-        widget/"widget.c":widget_source(central),
+        widget/"behaviors/behavior_ws2812_activity_sync.c":
+            (ROOT/"patches/behavior_ws2812_activity_sync_v8.c").read_bytes(),
+        widget/"widget.c":(ROOT/"patches/ws2812_widget.c").read_bytes(),
         zmk/"app/src/corne_v18_activity.inc":(SRC/"corne_v18_activity.inc").read_bytes(),
         zmk/"app/include/zmk/corne_v18_limits.h":(SRC/"corne_v18_limits.h").read_bytes(),
     }
-def verify(base,central):
-    for path,data in transformed(base,central).items():
-        require(path.is_file() and path.read_bytes()==data,"V18 power source mismatch: "+str(path))
-    print("V18 power source transformation verified exactly; original sleep/PM path retained")
 
-def install(base,audit,central,compatibility_plan=None):
-    # Existing host fixtures cover V18.4's baseline. Production CLI below
-    # always supplies the V18.5 compatibility plan.
+def verify(base,central):
+    for path,data in power_sources(base).items():
+        require(path.is_file() and path.read_bytes()==data,
+                "V20 integrated power source mismatch: "+str(path))
+    print("V20 integrated activity, widget and runtime limits verified; no second source rewrite")
+
+def version_header(revision):
+    require(isinstance(revision,str) and re.fullmatch(r"[0-9a-f]{40}",revision),
+            "Expected a full Git revision for the Corne configuration")
+    # The existing protobuf fields each hold 40 bytes. Do not change the
+    # protocol, settings schema, or transmit any additional RPC message.
+    return ('#pragma once\n'
+            '#define CORNE_CONFIG_VERSION "Corne V20 '+revision[:12]+'"\n'
+            '#define CORNE_MODULE_VERSION "Corne V20"\n').encode("ascii")
+
+def install(base,audit,central,compatibility_plan=None,revision=None):
     inventory()
     audit.mkdir(parents=True,exist_ok=True)
-    edits=transformed(base,central)
-    original={
-        base/"zmk/app/src/activity.c":ROOT/"patches/activity_v8.c",
-        base/"zmk-ws2812-driver/src/behaviors/behavior_ws2812_activity_sync.c":
-            ROOT/"patches/behavior_ws2812_activity_sync_v8.c",
-        base/"zmk-ws2812-driver/src/widget.c":ROOT/"patches/ws2812_widget.c",
-    }
-    for dest,source in original.items():
-        require(dest.read_bytes()==source.read_bytes(),"Unexpected pre-V18 power source: "+str(dest))
-    # New files are allowed to remain from a cached dependency checkout only
-    # when they are byte-identical to this release.
-    for dest,data in edits.items():
-        if dest not in original:
-            require(not dest.exists() or dest.read_bytes()==data,"Unexpected V18 file: "+str(dest))
+    verify(base,central)
+    # No writes to already installed hardware/power sources.
+    edits={}
     if central:
+        build_header=version_header(revision)
         validate_modules(base,audit)
         # No global shim or replacement of stock ZMK layer/endpoint functions.
         edits.update(default_layer_edits(base))
@@ -348,6 +286,9 @@ def install(base,audit,central,compatibility_plan=None):
             dest=zmk/"app/src/studio"/name
             require(not dest.exists(),"Unexpected local RPC collision: "+str(dest))
             edits[dest]=(SRC/name).read_bytes()
+        header=zmk/"app/src/studio/corne_build_version.h"
+        require(not header.exists(),"Unexpected build version header collision")
+        edits[header]=build_header
     if central and compatibility_plan is not None:
         edits.update(compatibility_plan(base,edits))
     report=[]
@@ -355,7 +296,14 @@ def install(base,audit,central,compatibility_plan=None):
         report.append({"path":str(dest.relative_to(base)),
                        "before":sha(dest.read_bytes()) if dest.exists() else None,
                        "after":sha(data)})
+    # Keep the existing audit filename for compatibility with prior tools.
     (audit/"v18-source-changes.json").write_text(json.dumps(report,indent=2)+"\n")
+    (audit/"v20-integrated-sources.json").write_text(json.dumps({
+        "release":"V20","role":"left" if central else "right",
+        "config_revision":revision,
+        "sources":{str(path.relative_to(base)):sha(data)
+                   for path,data in power_sources(base).items()}
+    },indent=2)+"\n")
     for dest,data in edits.items():
         dest.parent.mkdir(parents=True,exist_ok=True)
         dest.write_bytes(data)
@@ -370,9 +318,12 @@ if __name__=="__main__":
     args=ap.parse_args()
     central=args.role=="left"
     from port_v18_5 import plan as compat_plan, verify as compat_verify
+    revision=git(ROOT,"rev-parse","HEAD")
     if args.verify:
         verify(args.base,central)
     else:
-        install(args.base,args.audit,central,compatibility_plan=compat_plan)
+        install(args.base,args.audit,central,compatibility_plan=compat_plan,revision=revision)
     if central:
         compat_verify(args.base)
+        header=args.base/"zmk/app/src/studio/corne_build_version.h"
+        require(header.read_bytes()==version_header(revision),"V20 build version mismatch")

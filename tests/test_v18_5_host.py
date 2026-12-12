@@ -95,7 +95,7 @@ def main():
     # halves, and that the runtime BLE compatibility step is central-only.
     workflow=yaml.safe_load((ROOT/".github/workflows/build.yml").read_text())
     steps=workflow["jobs"]["build"]["steps"]
-    step=next(s for s in steps if s["name"]=="Install V18 runtime features and shared timeout policy")
+    step=next(s for s in steps if s["name"]=="Install DYA runtime features and verify integrated sources")
     assert "scripts/install_v18.py" in step["run"]
     assert "apply_v18_5" not in step["run"]
     assert len(yaml.safe_load((ROOT/"build.yaml").read_text())["include"])==4

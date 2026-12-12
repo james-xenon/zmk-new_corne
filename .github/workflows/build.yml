@@ -1,4 +1,4 @@
-name: Build Corne V18.5
+name: Build Corne V20
 
 on:
   workflow_dispatch:
@@ -21,7 +21,7 @@ jobs:
         run: |
           set -eu
           python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2'
-          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py tests/test_v18_host.py tests/test_v18_5_host.py; do
+          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py tests/test_v18_host.py tests/test_v18_5_host.py tests/test_v20_host.py; do
             python3 "$test"
           done
 
@@ -96,12 +96,13 @@ jobs:
           test "${{ env.base_dir }}" != "${GITHUB_WORKSPACE}"
           cp config/west-dya.yml "${{ env.base_dir }}/config/west.yml"
 
+      # Cache only the pristine stock West checkout. Left uses its own
+      # DYA manifest and remains uncached as in V18.5.
       - name: Cache west modules
+        id: west_cache
         if: ${{ matrix.shield != 'eyelash_corne_left' }}
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         continue-on-error: true
-        env:
-          cache_name: cache-zephyr-${{ env.zephyr_version }}-modules-corne-v18-stock
         with:
           path: |
             ${{ env.base_dir }}/modules/
@@ -109,30 +110,7 @@ jobs:
             ${{ env.base_dir }}/zephyr/
             ${{ env.base_dir }}/bootloader/
             ${{ env.base_dir }}/zmk/
-          key: ${{ runner.os }}-build-${{ env.cache_name }}-${{ hashFiles('**/west.yml', '**/build.yaml', '**/*.conf', 'patches/rgb_underglow.c', 'patches/patch_qdec_sample_fifo.py', 'patches/patch_zmk_sensor_fifo.py', 'patches/patch_firmware_power.py', 'patches/ws2812_widget.c', 'patches/patch_right_ext_power_pm.py', 'patches/ext_power_generic.c', 'patches/patch_battery_soc.py', 'patches/battery_reporting.c', 'patches/battery-percent/**', 'patches/patch_activity_sleep_v8.py', 'patches/activity_v8.c', 'patches/behavior_ws2812_activity_sync_v8.c', 'patches/patch_split_v9.py', 'patches/behavior_sleep_source_v9.c', 'patches/patch_sleep_delivery_v10.py', 'patches/behavior_sleep_all_v10.c', 'patches/patch_sleep_battery_v12.py', 'CMakeLists.txt', 'src/power_errata.c') }}
-          restore-keys: |
-            ${{ runner.os }}-build-${{ env.cache_name }}-
-
-      - name: Restore cached dependency sources before West Update
-        shell: sh -e {0}
-        run: |
-          set -eu
-          zephyr_dir="${{ env.base_dir }}/zephyr"
-          zmk_dir="${{ env.base_dir }}/zmk"
-
-          if git -C "$zephyr_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-            for relative_path in \
-              dts/bindings/sensor/nordic,nrf-qdec.yaml \
-              drivers/sensor/qdec_nrfx/qdec_nrfx.c; do
-              if git -C "$zephyr_dir" ls-files --error-unmatch "$relative_path" >/dev/null 2>&1; then
-                git -C "$zephyr_dir" restore --source=HEAD -- "$relative_path"
-              fi
-            done
-          fi
-
-          if git -C "$zmk_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-            git -C "$zmk_dir" restore --source=HEAD -- app/src/sensors.c app/src/battery.c app/src/ext_power_generic.c app/src/activity.c app/src/split/bluetooth/central.c app/src/split/central.c app/src/split/peripheral.c app/CMakeLists.txt app/module/drivers/kscan/kscan_gpio_matrix.c app/module/drivers/sensor/battery/battery_nrf_vddh.c
-          fi
+          key: ${{ runner.os }}-corne-v20-clean-stock-${{ env.zephyr_version }}-${{ hashFiles('config/west.yml') }}
 
       - name: West Init
         working-directory: ${{ env.base_dir }}
@@ -142,7 +120,37 @@ jobs:
         working-directory: ${{ env.base_dir }}
         run: west update --fetch-opt=--filter=tree:0
 
-      - name: Apply verified V15 hardware patches
+      - name: Verify clean stock dependencies
+        if: ${{ matrix.shield != 'eyelash_corne_left' }}
+        shell: sh -e {0}
+        env:
+          BASE_DIR: ${{ env.base_dir }}
+        run: |
+          set -eu
+          # No patched tracked sources or unexpected untracked source files
+          # may cross from a normal build into a settings-reset build.
+          for rel in zmk zephyr modules/hal/nordic; do
+            git -C "$BASE_DIR/$rel" diff --exit-code HEAD --ignore-submodules=all --
+            if [ -n "$(git -C "$BASE_DIR/$rel" ls-files --others --exclude-standard)" ]; then
+              echo "Unexpected untracked files in stock dependency: $rel" >&2
+              exit 1
+            fi
+          done
+
+      - name: Save clean stock west modules
+        if: ${{ matrix.shield != 'eyelash_corne_left' && steps.west_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: |
+            ${{ env.base_dir }}/modules/
+            ${{ env.base_dir }}/tools/
+            ${{ env.base_dir }}/zephyr/
+            ${{ env.base_dir }}/bootloader/
+            ${{ env.base_dir }}/zmk/
+          key: ${{ runner.os }}-corne-v20-clean-stock-${{ env.zephyr_version }}-${{ hashFiles('config/west.yml') }}
+
+      - name: Install integrated Corne sources and hardware fixes
         shell: sh -e {0}
         env:
           BASE_DIR: ${{ env.base_dir }}
@@ -160,7 +168,7 @@ jobs:
         run: |
           python3 "${GITHUB_WORKSPACE}/scripts/prepare_dya.py" --base "$BASE_DIR" --audit "$AUDIT_DIR" --rpc-ref "$DYA_RPC_REF"
 
-      - name: Install V18 runtime features and shared timeout policy
+      - name: Install DYA runtime features and verify integrated sources
         if: ${{ contains(matrix.shield, 'eyelash_corne') }}
         shell: sh -e {0}
         env:
@@ -466,10 +474,18 @@ jobs:
               cp "$BASE_DIR/zephyr/$rel" "$audit/zephyr/$rel"
             fi
           done
-          for rel in app/src/keymap.c app/include/zmk/keymap.h app/src/studio app/include/zmk/studio app/include/zmk/endpoints.h app/src/endpoints.c; do
+          for rel in app/src/keymap.c app/include/zmk/keymap.h app/src/studio app/include/zmk/studio app/include/zmk/endpoints.h app/src/endpoints.c app/src/activity.c app/src/corne_v18_activity.inc app/include/zmk/corne_v18_limits.h app/src/rgb_underglow.c app/src/battery.c app/src/ext_power_generic.c; do
             if [ -e "$BASE_DIR/zmk/$rel" ]; then
               mkdir -p "$audit/zmk/$(dirname "$rel")"
               cp -R "$BASE_DIR/zmk/$rel" "$audit/zmk/$rel"
+            fi
+          done
+          # Collect the actual installed widget sources as build evidence.
+          for rel in src/widget.c src/behaviors/behavior_ws2812_activity_sync.c; do
+            source="$BASE_DIR/zmk-ws2812-driver/$rel"
+            if [ -f "$source" ]; then
+              mkdir -p "$audit/zmk-ws2812-driver/$(dirname "$rel")"
+              cp "$source" "$audit/zmk-ws2812-driver/$rel"
             fi
           done
           for name in custom-settings runtime-macro runtime-combo runtime-tapdance os-detection default-layer; do
@@ -506,7 +522,7 @@ jobs:
         if: ${{ always() && matrix.shield == 'eyelash_corne_left' }}
         uses: actions/upload-artifact@v4
         with:
-          name: dya-audit-v18.5
+          name: dya-audit-v20
           path: ${{ env.build_dir }}-dya-audit
           if-no-files-found: warn
 

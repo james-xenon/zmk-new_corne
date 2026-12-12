@@ -5,6 +5,9 @@
  * CORNE_UNIFIED_SLEEP_V13: one path for both shields and both sleep triggers.
  */
 #include <errno.h>
+#include <string.h>
+#include <zephyr/settings/settings.h>
+#include <zmk/corne_v18_limits.h>
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/init.h>
@@ -48,8 +51,7 @@ int corne_kscan_prepare_system_off(const struct device *dev);
 int corne_rgb_flush_settings(void);
 int corne_widget_flush_settings(void);
 
-#define MAX_IDLE_MS CONFIG_ZMK_IDLE_TIMEOUT
-#define MAX_SLEEP_MS CONFIG_ZMK_IDLE_SLEEP_TIMEOUT
+#include "corne_v18_activity.inc"
 #define MANUAL_MAX_ATTEMPTS 3U
 #define AUTO_SETTINGS_MAX_ATTEMPTS 3U
 #define RETRY_BUSY_MS 1000

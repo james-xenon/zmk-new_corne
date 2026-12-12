@@ -127,7 +127,7 @@ case "$SHIELD" in
     ;;
 esac
 
-# Apply V13 shared activity and sleep fixes
+# Install the integrated Corne activity, remote synchronization and runtime limits
 case "$SHIELD" in
   *eyelash_corne*)
     (
@@ -137,6 +137,18 @@ case "$SHIELD" in
       git -C "$zmk_dir" restore --source=HEAD -- app/src/activity.c
       git -C "$widget_module" restore --source=HEAD -- src/behaviors/behavior_ws2812_activity_sync.c
       python3 "${GITHUB_WORKSPACE}/patches/patch_activity_sleep_v8.py" "$zmk_dir" "$widget_module"
+      # These are the same V18.5 limits sources used by Studio RPC.
+      # Install them now, with the final activity translation unit.
+      for rel in app/src/corne_v18_activity.inc app/include/zmk/corne_v18_limits.h; do
+        source="${GITHUB_WORKSPACE}/dya/v18/$(basename "$rel")"
+        test -s "$source"
+        if [ -e "$zmk_dir/$rel" ]; then
+          cmp "$source" "$zmk_dir/$rel"
+        else
+          cp "$source" "$zmk_dir/$rel"
+        fi
+        cmp "$source" "$zmk_dir/$rel"
+      done
       cmp "${GITHUB_WORKSPACE}/patches/activity_v8.c" "$zmk_dir/app/src/activity.c"
       cmp "${GITHUB_WORKSPACE}/patches/behavior_ws2812_activity_sync_v8.c" "$widget_module/src/behaviors/behavior_ws2812_activity_sync.c"
       grep -Fq 'CORNE_ACTIVITY_SLEEP_V8' "$zmk_dir/app/src/activity.c"

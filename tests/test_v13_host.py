@@ -142,7 +142,10 @@ int main(void){
 '''
 
 def activity_test(right):
-    src=re.sub(r'^#include .*\n','',(P/'activity_v8.c').read_text(),flags=re.M)
+    # Historical fixed-timeout baseline; the active integrated source is
+    # tested with this same BODY and runtime limits in test_v18_host.py.
+    legacy=P.parent/'tests/fixtures/v20/v15_activity.c'
+    src=re.sub(r'^#include .*\n','',legacy.read_text(),flags=re.M)
     run_c(STUB.replace('TEST_RIGHT',str(int(right)))+src+BODY, 'V15 common sleep + settings barrier: '+('right' if right else 'left'))
 
 BEHAVIOR_STUB = r'''#include <stdint.h>

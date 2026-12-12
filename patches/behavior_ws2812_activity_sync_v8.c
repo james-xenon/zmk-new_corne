@@ -5,6 +5,7 @@
 
 #include <drivers/behavior.h>
 #include <zmk/behavior.h>
+#include <zmk/corne_v18_limits.h>
 
 #include <zmk_ws2812_widget/widget.h>
 
@@ -33,6 +34,14 @@ static int on_keymap_binding_pressed(
     struct zmk_behavior_binding_event event)
 {
     ARG_UNUSED(event);
+    if (binding->param1 & CORNE_V18_SYNC_TAG) {
+#if IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+        if (corne_activity_remote_allowed()) {
+            (void)corne_v18_receive_limits(binding->param1,binding->param2);
+        }
+#endif
+        return ZMK_BEHAVIOR_OPAQUE;
+    }
 
     /* param1 = 0 is an activity heartbeat: wake this half and reset its local
      * idle timer.  param1 = 1 is kept as a compatibility path for an explicit

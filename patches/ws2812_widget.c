@@ -1194,8 +1194,10 @@ static void corne_snapshot_retry_handler(struct k_work *work) {
     }
 }
 
+void corne_v18_schedule_sync(void);
 void corne_right_layers_resync(void);
 void corne_right_layers_resync(void) {
+    corne_v18_schedule_sync();
     atomic_set(&corne_snapshot_retries, 2);
     k_work_reschedule(&corne_snapshot_retry_work, K_MSEC(250));
 }

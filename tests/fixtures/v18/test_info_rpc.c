@@ -9,7 +9,8 @@ int main(void){
     assert(buffer_zmk__device_info.which_response_type==zmk_device_info_Response_device_info_tag);
     zmk_device_info_DeviceInfoResponse *info=&buffer_zmk__device_info.response_type.device_info;
     assert(info->has_build&&info->has_hardware&&info->has_zmk_config&&info->has_runtime);
-    assert(!strcmp(info->build.zmk_config_version,"Corne V18"));
+    assert(!strcmp(info->build.zmk_config_version,"Corne V20 0123456789ab"));
+    assert(!strcmp(info->build.module_version,"Corne V20"));
     assert(info->hardware.flash_size_kb==1024&&info->hardware.sram_size_kb==256);
     assert(info->hardware.device_id[0]==0&&info->hardware.reset_cause==0);
     assert(info->runtime.uptime_ms==123456&&info->zmk_config.ble_profile_count==5);
