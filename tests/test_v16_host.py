@@ -393,10 +393,10 @@ def test_profiles():
     assert wf[True]["workflow_dispatch"] is None
     steps=wf["jobs"]["build"]["steps"]
     candidate=next(s for s in steps if s["name"].startswith("Prepare DYA"))
-    assert candidate["if"]=="${{ matrix.shield == 'eyelash_corne_left' }}"
+    assert candidate["if"]=="${{ contains(matrix.shield, 'eyelash_corne_left') }}"
     assert candidate["env"]["DYA_RPC_REF"]=="35bb5dafecd5931c432c74e1b630cf12097671e4"
     assert steps.index(candidate)>next(i for i,s in enumerate(steps) if s["name"]=="Install integrated Corne sources and hardware fixes")
-    assert next(s for s in steps if s["name"]=="Cache west modules")["if"]=="${{ matrix.shield != 'eyelash_corne_left' }}"
+    assert next(s for s in steps if s["name"]=="Cache west modules")["if"]=="${{ !contains(matrix.shield, 'eyelash_corne_left') }}"
     assert wf["jobs"]["merge"]["steps"][0]["with"]["name"]=="firmware"
     config=(ROOT/"dya/studio.conf").read_text()
     names=re.findall(r'display-name\s*=\s*"([^"]*)"', (ROOT/"config/eyelash_corne.keymap").read_text())

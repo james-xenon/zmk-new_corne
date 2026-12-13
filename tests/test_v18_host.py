@@ -444,7 +444,7 @@ def test_tx_buffer_and_diagnostics():
         verify=next(s for s in steps if s["name"]=="Verify DYA candidate compiled with all required options")
         assert "CONFIG_ZMK_STUDIO_RPC_TX_BUF_SIZE=512" in verify["run"]
         diag=next(s for s in steps if s["name"]=="Collect additional independent compiler errors")
-        assert diag["if"]=="${{ failure() && steps.west_build.outcome == 'failure' && matrix.shield == 'eyelash_corne_left' }}"
+        assert diag["if"]=="${{ failure() && steps.west_build.outcome == 'failure' && contains(matrix.shield, 'eyelash_corne_left') }}"
         assert diag["timeout-minutes"]==3
         assert steps.index(build)<steps.index(diag)<steps.index(verify)
         assert workflow["jobs"]["merge"]["needs"]=="build"

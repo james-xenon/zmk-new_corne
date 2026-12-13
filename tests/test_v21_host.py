@@ -134,7 +134,7 @@ def source_test():
     # Four original UF2 jobs must remain present.
     matrix=yaml.safe_load((ROOT/'build.yaml').read_text())['include']
     assert len(matrix)==4
-    assert {x['shield'] for x in matrix}=={'eyelash_corne_left','eyelash_corne_right','settings_reset'}
+    assert {x['shield'] for x in matrix}=={'eyelash_corne_left nice_view','eyelash_corne_right nice_view','settings_reset'}
     workflow=(ROOT/'.github/workflows/build.yml').read_text()
     assert 'test_v21_host.py' in workflow and 'install_v21.py' in workflow
     assert 'CONFIG_BT_CTLR_TX_PWR_DBM=4' in workflow and 'CONFIG_BT_CTLR_TX_PWR_DBM=8' in workflow

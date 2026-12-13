@@ -118,14 +118,43 @@ def test_matrix():
         names={e["artifact-name"] for e in entries}
         assert names=={"eyelash_corne_studio_left","eyelash_corne_right","settings_reset_left","settings_reset_right"}
         assert len(entries)==4
+        expected_shields = {
+            "eyelash_corne_studio_left": "eyelash_corne_left nice_view",
+            "eyelash_corne_right": "eyelash_corne_right nice_view",
+            "settings_reset_left": "settings_reset",
+            "settings_reset_right": "settings_reset",
+        }
         for e in entries:
             assert "profile" not in e
-            if e["shield"]=="eyelash_corne_left":
+            assert e["shield"] == expected_shields[e["artifact-name"]]
+            if "eyelash_corne_left" in e["shield"].split():
                 assert "-DCONFIG_ZMK_FAST_KEYMAP=y" in e["cmake-args"]
                 assert "-DCONFIG_ZMK_STUDIO_RPC_TX_BUF_SIZE=512" in e["cmake-args"]
             else:
                 assert "ZMK_FAST_KEYMAP" not in e.get("cmake-args","")
                 assert "ZMK_STUDIO_RPC_TX_BUF_SIZE" not in e.get("cmake-args","")
+                if "eyelash_corne_right" in e["shield"].split():
+                    assert "-DCONFIG_BT_CTLR_TX_PWR_DYNAMIC_CONTROL=y" in e["cmake-args"]
+                    assert "-DCONFIG_INIT_STACKS=y" in e["cmake-args"]
+                else:
+                    assert not e.get("cmake-args")
+    conf = (ROOT/"config/eyelash_corne.conf").read_text()
+    assert "CONFIG_ZMK_DISPLAY=y" in conf.splitlines()
+    assert "CONFIG_ZMK_BACKLIGHT=n" in conf.splitlines()
+    dtsi = (ROOT/"boards/shields/eyelash_corne/eyelash_corne.dtsi").read_text()
+    spi = dtsi.split("nice_view_spi: &spi0 {", 1)[1].split("};", 1)[0]
+    assert 'status = "disabled"' not in spi
+    assert 'cs-gpios = <&gpio0 6 GPIO_ACTIVE_HIGH>;' in spi
+    assert 'status = "disabled"' in dtsi.split("&pwm0 {", 1)[1].split("};", 1)[0]
+    verify = next(s["run"] for s in workflow["jobs"]["build"]["steps"]
+                  if s["name"] == "Verify Corne power sources and split role")
+    assert "for symbol in SHIELD_NICE_VIEW ZMK_DISPLAY DISPLAY LVGL;" in verify
+    assert "for symbol in ZMK_BACKLIGHT LED_PWM;" in verify
+    for s in workflow["jobs"]["build"]["steps"]:
+        if s["name"] in ("Install DYA runtime features and verify integrated sources",
+                          "Install V21 extensible controls"):
+            assert "*eyelash_corne_left*) role=left" in s["run"]
+            assert "*eyelash_corne_right*) role=right" in s["run"]
     assert "inputs.profile" not in (ROOT/".github/workflows/build.yml").read_text()
     for job in workflow["jobs"].values():
         for s in job.get("steps",[]):

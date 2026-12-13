@@ -184,7 +184,7 @@ def workflow_checks():
     assert restore["with"]==save["with"] and "restore-keys" not in restore["with"]
     assert "v20-clean-stock" in restore["with"]["key"]
     assert steps.index(restore)<steps.index(west)<steps.index(verify)<steps.index(save)<steps.index(hardware)<steps.index(dya)
-    assert all("matrix.shield != 'eyelash_corne_left'" in s["if"] for s in (restore,verify,save))
+    assert all("!contains(matrix.shield, 'eyelash_corne_left')" in s["if"] for s in (restore,verify,save))
     assert "steps.west_cache.outputs.cache-hit != 'true'" in save["if"]
     assert restore["continue-on-error"] and save["continue-on-error"]
     assert not next(s for s in steps if s.get("id")=="west_build").get("continue-on-error",False)
