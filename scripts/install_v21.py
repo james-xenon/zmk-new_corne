@@ -62,7 +62,7 @@ def rgb_behavior(s):
         if (!corne_activity_remote_allowed()) return -EBUSY;
         int32_t v[CORNE_V21_RGB_VALUES];
         corne_rgb_unpack(binding->param1,binding->param2,v);
-        return corne_v21_rgb_set(v);
+        return corne_rgb_remote(v);
     }
 #endif
 ''')
@@ -76,7 +76,15 @@ def battery_hook(s):
     require(s.count(anchor)==2,'V21 expected two BAS receive paths')
     return s.replace(anchor,anchor+'\n    corne_bat_sample(peripheral_slot_index_for_conn(conn),battery_level);')
 
-def source_table(base):
+def runtime_keymap(data):
+    rows=["", "/* Corne V22 preallocated independent Hold-Tap slots. */", "/ {", "    behaviors {"]
+    for i in range(32):
+        rows.append(f'        corneht{i}: corneht{i} {{ compatible = "zmk,behavior-hold-tap"; #binding-cells = <2>; tapping-term-ms = <200>; flavor = "tap-preferred"; bindings = <&none>, <&none>; }};')
+    rows.extend(["    };", "};", ""])
+    require(b"corneht0:" not in data,"V22 runtime slots already installed")
+    return data+b"\n".join(x.encode() for x in rows)
+
+def source_table(base,effective_keymap=None):
     paths=[('keymap',ROOT/'config/eyelash_corne.keymap'),
            ('config',ROOT/'config/eyelash_corne.conf'),
            ('left.conf',ROOT/'boards/shields/eyelash_corne/eyelash_corne_left.conf'),
@@ -88,7 +96,7 @@ def source_table(base):
        'struct corne_v21_source { const char *name; const uint8_t *data; size_t size; };']
     hashes={}; raw_total=0; compressed_total=0
     for i,(name,p) in enumerate(paths):
-        data=p.read_bytes().replace(b'\r\n',b'\n'); raw_total+=len(data)
+        data=(effective_keymap if name=='effective.keymap' and effective_keymap is not None else p.read_bytes()).replace(b'\r\n',b'\n'); raw_total+=len(data)
         hashes[name]=digest(data); packed=zlib.compress(data,9); compressed_total+=len(packed)
         c.append(f'static const uint8_t source_{i}[] = {{')
         for j in range(0,len(packed),24): c.append('    '+','.join(str(b) for b in packed[j:j+24])+',')
@@ -123,10 +131,24 @@ def plan(base,role):
     cm+='\ntarget_sources(app PRIVATE src/corne_v21_watchdog.c src/corne_v21_radio.c)\n'
     if role=='left':
         p=src/'behaviors/behavior_hold_tap.c'
-        put(p,stock_hold(read(p)))
+        hold=stock_hold(read(p))
+        # The metadata must match the active child actions rather than the
+        # empty-slot defaults. The temporary copy never survives this call.
+        hold=once(hold,'#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)\nstatic int hold_tap_parameter_metadata', '''static const struct behavior_hold_tap_config *runtime_config(const struct behavior_hold_tap_config *,struct behavior_hold_tap_config *);
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
+static int hold_tap_parameter_metadata''')
+        hold=once(hold,'const struct behavior_hold_tap_config *cfg = hold_tap->config;', 'struct behavior_hold_tap_config runtime_metadata_copy;\n    const struct behavior_hold_tap_config *cfg = runtime_config(hold_tap->config,&runtime_metadata_copy);')
+        hold=once(hold,'    struct behavior_hold_tap_data *data = hold_tap->data;', '    struct behavior_hold_tap_data *data = hold_tap->data;\n    data->set=(struct behavior_parameter_metadata_set){0};')
+        hold=once(hold,'#include "corne_v21_hold_tap.inc"','#define CORNE_RUNTIME_HT_ENABLED 1\n#include "corne_v21_hold_tap.inc"')
+        put(p,hold)
+        add_new('v22/runtime_ht.inc',src/'behaviors/corne_runtime_ht.inc')
+        add_new('v22/corne_v22.h',src/'behaviors/corne_v22.h')
         add_new('hold_tap_runtime.inc',src/'behaviors/corne_v21_hold_tap.inc')
         add_new('corne_v21.h',src/'behaviors/corne_v21.h')
-        snapshot,hashes,raw_size,compressed_size=source_table(base)
+        km=base/'config/eyelash_corne.keymap'
+        effective=runtime_keymap(km.read_bytes())
+        put(km,effective)
+        snapshot,hashes,raw_size,compressed_size=source_table(base,effective)
         # Include the actual dependency revision, effective keymap and
         # configuration identity. Unknown firmware never loads old overrides.
         rev=subprocess.check_output(['git','-c','safe.directory='+str(zmk.resolve()),'-C',str(zmk),'rev-parse','HEAD'],text=True).strip()
@@ -167,6 +189,8 @@ def plan(base,role):
     cm=extend_plan(base,role,edits,cm)
     from install_v21_final import extend_final_plan
     cm=extend_final_plan(base,role,edits,cm)
+    from install_v22 import extend_v22_plan
+    cm=extend_v22_plan(base,role,edits,cm)
     put(cmake,cm)
     return edits,info
 

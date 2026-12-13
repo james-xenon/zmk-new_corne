@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT -- additive RPC access to the existing rail engine */
 #include "corne_v21.h"
+#include "corne_v22.h"
 #include <zmk_ws2812_widget/widget.h>
 extern uint8_t ws2812_get_widget_brightness(void);
 extern void ws2812_set_widget_brightness(uint8_t percent);
@@ -57,3 +58,46 @@ int corne_v21_rgb_reset(void) {
     if (rc) return rc;
     ws2812_reset_widget_brightness(); return corne_widget_flush_settings();
 }
+
+#if !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+/* A single explicit absolute settings transaction. No background sync
+ * and no extra radio traffic after it finishes. */
+static struct k_spinlock rgb_remote_lock;
+static int32_t rgb_remote_values[CORNE_V21_RGB_VALUES];
+static atomic_t rgb_remote_running;
+static int32_t rgb_remote_error=-EAGAIN;
+static uint32_t rgb_remote_generation;
+static void rgb_remote_work_fn(struct k_work *work){
+    ARG_UNUSED(work);
+    int32_t values[CORNE_V21_RGB_VALUES];
+    k_spinlock_key_t key=k_spin_lock(&rgb_remote_lock);
+    memcpy(values,rgb_remote_values,sizeof(values));
+    k_spin_unlock(&rgb_remote_lock,key);
+    extern bool corne_activity_note_remote(void);
+    int rc=corne_activity_note_remote()?corne_v21_rgb_set(values):-EBUSY;
+    if(!rc)rc=corne_rgb_flush_settings();
+    if(!rc)rc=corne_widget_flush_settings();
+    key=k_spin_lock(&rgb_remote_lock);
+    rgb_remote_error=rc;rgb_remote_generation++;
+    atomic_clear(&rgb_remote_running);
+    k_spin_unlock(&rgb_remote_lock,key);
+}
+K_WORK_DEFINE(rgb_remote_work,rgb_remote_work_fn);
+int corne_rgb_remote(const int32_t *v){
+    if(!corne_rgb_valid(v))return -EINVAL;
+    if(!atomic_cas(&rgb_remote_running,0,1))return -EBUSY;
+    k_spinlock_key_t key=k_spin_lock(&rgb_remote_lock);
+    memcpy(rgb_remote_values,v,sizeof(rgb_remote_values));rgb_remote_error=-EINPROGRESS;
+    k_spin_unlock(&rgb_remote_lock,key);
+    int rc=k_work_submit(&rgb_remote_work);
+    if(rc<0){
+        key=k_spin_lock(&rgb_remote_lock);rgb_remote_error=rc;atomic_clear(&rgb_remote_running);k_spin_unlock(&rgb_remote_lock,key);
+    }
+    return rc<0?rc:0;
+}
+void corne_rgb_remote_status(int32_t *v){
+    k_spinlock_key_t key=k_spin_lock(&rgb_remote_lock);
+    v[0]=rgb_remote_generation;v[1]=rgb_remote_error;v[2]=atomic_get(&rgb_remote_running);v[3]=0;
+    k_spin_unlock(&rgb_remote_lock,key);
+}
+#endif

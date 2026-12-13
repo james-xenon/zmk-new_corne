@@ -36,6 +36,9 @@ static int ht_check_positions(const struct behavior_hold_tap_config *cfg) {
         if ((unsigned)cfg->hold_trigger_key_positions[i]>=64) return -ERANGE;
     return 0;
 }
+#ifdef CORNE_RUNTIME_HT_ENABLED
+#include "corne_runtime_ht.inc"
+#endif
 unsigned corne_ht_count(void) { return ARRAY_SIZE(ht_rows); }
 int corne_ht_get(unsigned index,bool defaults,struct corne_ht_values *out,
                  const char **name,const char **hold,const char **tap) {
@@ -44,6 +47,14 @@ int corne_ht_get(unsigned index,bool defaults,struct corne_ht_values *out,
     const struct behavior_hold_tap_config *cfg=dev->config;
     if (ht_check_positions(cfg)) return -ERANGE;
     *name=dev->name; *hold=cfg->hold_behavior_dev; *tap=cfg->tap_behavior_dev;
+#ifdef CORNE_RUNTIME_HT_ENABLED
+    if(runtime_slot(cfg)>=0){
+        struct behavior_hold_tap_config copy;
+        if(!defaults)cfg=runtime_config(cfg,&copy);
+        *hold=cfg->hold_behavior_dev;*tap=cfg->tap_behavior_dev;
+        ht_read_defaults(cfg,out);return 0;
+    }
+#endif
     k_spinlock_key_t k=k_spin_lock(&ht_lock);
     bool overridden=ht_rows[index].overridden;
     if (!defaults && overridden) *out=ht_rows[index].value;
@@ -69,12 +80,22 @@ static int ht_load(const char *name,size_t len,settings_read_cb read_cb,void *ar
         !corne_ht_valid(&value) || ht_check_positions(ht_rows[i].dev->config)) {
         ht_publish(i,false,NULL); return 0;
     }
+#ifdef CORNE_RUNTIME_HT_ENABLED
+    if(runtime_slot(ht_rows[i].dev->config)>=0)return 0;
+#endif
     ht_publish(i,true,&value); return 0;
 }
 SETTINGS_STATIC_HANDLER_DEFINE(corne_ht_v21,"corne_ht1",NULL,ht_load,NULL,NULL);
 extern bool corne_activity_sleep_transition(void);
 int corne_ht_reset(unsigned index) {
     if (index>=ARRAY_SIZE(ht_rows)) return -ENOENT;
+#ifdef CORNE_RUNTIME_HT_ENABLED
+    int slot=runtime_slot(ht_rows[index].dev->config);
+    if(slot>=0){
+        struct corne_ht_values v;ht_read_defaults(ht_rows[index].dev->config,&v);
+        return runtime_read(slot).used?runtime_change_timings(slot,&v):0;
+    }
+#endif
     if (corne_activity_sleep_transition()) return -EBUSY;
     k_mutex_lock(&ht_write_lock,K_FOREVER);
     k_spinlock_key_t k=k_spin_lock(&ht_lock);
@@ -90,6 +111,10 @@ int corne_ht_reset(unsigned index) {
 }
 int corne_ht_set(unsigned index,const struct corne_ht_values *value) {
     if (index>=ARRAY_SIZE(ht_rows)) return -ENOENT;
+#ifdef CORNE_RUNTIME_HT_ENABLED
+    int slot=runtime_slot(ht_rows[index].dev->config);
+    if(slot>=0)return runtime_change_timings(slot,value);
+#endif
     if (!corne_ht_valid(value) || ht_check_positions(ht_rows[index].dev->config)) return -EINVAL;
     if (corne_activity_sleep_transition()) return -EBUSY;
     struct corne_ht_values defaults; const char *n,*h,*t;
@@ -111,6 +136,9 @@ int corne_ht_set(unsigned index,const struct corne_ht_values *value) {
  * no override, return the original pointer and do not copy anything. */
 static const struct behavior_hold_tap_config *corne_ht_snapshot(
     struct active_hold_tap *slot,const struct behavior_hold_tap_config *stock) {
+#ifdef CORNE_RUNTIME_HT_ENABLED
+    if(runtime_slot(stock)>=0)return runtime_config(stock,&slot->corne_snapshot);
+#endif
     struct corne_ht_values value; bool found=false;
     k_spinlock_key_t key=k_spin_lock(&ht_lock);
     for (unsigned i=0;i<ARRAY_SIZE(ht_rows);i++) {

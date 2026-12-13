@@ -10,6 +10,7 @@
 #include <zmk/corne_v18_limits.h>
 #include "corne_v21.h"
 #include "corne_final_api.h"
+#include "corne_v22.h"
 #define CORNE_UUID(page) BT_UUID_128_ENCODE(0x6d2ae621,0x4ca0,0x46ae,0x9a33,0x2c6e21000000ULL+(page))
 #define CORNE_UUID_PTR(page) BT_UUID_DECLARE_128(CORNE_UUID(page))
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
@@ -33,7 +34,7 @@ static uint8_t read_result(struct bt_conn *conn,uint8_t err,struct bt_gatt_read_
     k_spin_unlock(&read_lock,k);return BT_GATT_ITER_STOP;
 }
 int corne_peer_read(unsigned page,int32_t *out){
-    if(page>13&&(page<16||page>50))return -ERANGE;
+    if(page>13&&(page<16||page>73||page==59))return -ERANGE;
     k_mutex_lock(&read_mutex,K_FOREVER);k_spinlock_key_t k=k_spin_lock(&read_lock);
     if(status==-EINPROGRESS){k_spin_unlock(&read_lock,k);k_mutex_unlock(&read_mutex);return -EBUSY;}
     if(++ticket>INT32_MAX)ticket=1;out[0]=ticket;selected_page=page;status=-EINPROGRESS;k_spin_unlock(&read_lock,k);
@@ -66,6 +67,18 @@ static ssize_t peer_page(struct bt_conn *conn,const struct bt_gatt_attr *attr,vo
     else if(page==11){int32_t a[12];corne_link_status(0,a);v[0]=a[2];v[1]=a[3];v[2]=a[4];v[3]=a[8];}
     else if(page==12){corne_recovery_peer_status(v);}
     else if(page>=16&&page<=50){int32_t a[5];if(corne_raw_get(page-16,a))return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);for(unsigned i=0;i<4;i++)v[i]=a[i];}
+    else if(page==51)corne_resources_memory(v);
+    else if(page==52)corne_resources_uptime(v);
+    else if(page==53)corne_resources_heap(v);
+    else if(page==54||page==55)corne_resources_nvs(page==54,v);
+    else if(page==56||page==57)corne_resources_cpu(page==57,v);
+    else if(page==58)corne_rgb_remote_status(v);
+    else if(page>=60&&page<=73){
+        unsigned i=(page-60)/2,half=(page-60)%2;
+        int32_t a[CORNE_FLASH_FIELDS];if(corne_flash_get(i,false,a))return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
+        for(unsigned j=0;j<4;j++)if(half*4+j<CORNE_FLASH_FIELDS)v[j]=a[half*4+j];
+        if(half)v[3]=corne_flash_remote_result(i);
+    }
     else return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
     uint8_t data[16];for(unsigned i=0;i<4;i++)sys_put_le32((uint32_t)v[i],data+4*i);
     return bt_gatt_attr_read(conn,attr,buf,len,offset,data,sizeof(data));
@@ -81,5 +94,7 @@ BT_GATT_SERVICE_DEFINE(corne_v21_readback,
     CORNE_PAGE(30) CORNE_PAGE(31) CORNE_PAGE(32) CORNE_PAGE(33) CORNE_PAGE(34) CORNE_PAGE(35) CORNE_PAGE(36)
     CORNE_PAGE(37) CORNE_PAGE(38) CORNE_PAGE(39) CORNE_PAGE(40) CORNE_PAGE(41) CORNE_PAGE(42) CORNE_PAGE(43)
     CORNE_PAGE(44) CORNE_PAGE(45) CORNE_PAGE(46) CORNE_PAGE(47) CORNE_PAGE(48) CORNE_PAGE(49) CORNE_PAGE(50)
+    CORNE_PAGE(51) CORNE_PAGE(52) CORNE_PAGE(53) CORNE_PAGE(54) CORNE_PAGE(55) CORNE_PAGE(56) CORNE_PAGE(57) CORNE_PAGE(58)
+    CORNE_PAGE(60) CORNE_PAGE(61) CORNE_PAGE(62) CORNE_PAGE(63) CORNE_PAGE(64) CORNE_PAGE(65) CORNE_PAGE(66) CORNE_PAGE(67) CORNE_PAGE(68) CORNE_PAGE(69) CORNE_PAGE(70) CORNE_PAGE(71) CORNE_PAGE(72) CORNE_PAGE(73)
 );
 #endif

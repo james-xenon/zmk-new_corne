@@ -23,6 +23,7 @@
 #include <pb_encode.h>
 #include <proto/corne/v21/corne_v21.pb.h>
 #include "../corne_v21.h"
+#include "../corne_v22.h"
 #include "../corne_static_api.h"
 #include "../corne_extended_api.h"
 #include "../corne_final_api.h"
@@ -237,6 +238,24 @@ static int queue_peer(int32_t n){
     struct zmk_behavior_binding_event ev={.position=0,.timestamp=k_uptime_get()};
     return zmk_split_central_invoke_behavior(0,&b,ev,true);
 }
+/* A bounded explicit record, not a continuous split synchronization task.
+ * Each transaction has a tag; missing fields never publish partial settings. */
+static unsigned flash_token;
+static int flash_peer_packet(unsigned profile,unsigned field,unsigned token,int32_t value){
+    struct zmk_behavior_binding b={.behavior_dev=DEVICE_DT_NAME(DT_NODELABEL(rgb_ug)),
+        .param1=CORNE_FLASH_TAG|(token<<7)|(profile<<4)|field,.param2=(uint32_t)value};
+    struct zmk_behavior_binding_event ev={.position=0,.timestamp=k_uptime_get()};
+    return zmk_split_central_invoke_behavior(0,&b,ev,true);
+}
+static int flash_peer_record(unsigned profile,const int32_t *v,bool reset){
+    if(!corne_split_peer_connected())return -ENOTCONN;
+    unsigned token=flash_token=flash_token%511+1;
+    if(reset)return flash_peer_packet(profile,14,token,0);
+    int rc=flash_peer_packet(profile,13,token,0);
+    for(unsigned i=0;!rc&&i<CORNE_FLASH_FIELDS;i++)rc=flash_peer_packet(profile,i,token,v[i]);
+    if(!rc)rc=flash_peer_packet(profile,15,token,0);
+    return rc;
+}
 static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) {
     corne_v21_Response *r=ZMK_RPC_CUSTOM_SUBSYSTEM_RESPONSE_BUFFER_ALLOCATE(corne__v21,encode);
     *r=(corne_v21_Response)corne_v21_Response_init_zero;
@@ -263,7 +282,7 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
     if (q.op>=14 && zmk_studio_core_get_lock_state()!=ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED) {
         r->status=-EACCES; return true;
     }
-    bool writes=q.op==30 || q.op==32 || q.op==34 || q.op==35 || q.op==36 || q.op==38 || q.op==27 || q.op==21 || q.op==16 || q.op==17 || q.op==19 || q.op==4 || q.op==5 || q.op==7 || q.op==8 || q.op==12;
+    bool writes=q.op==30 || q.op==32 || q.op==34 || q.op==35 || q.op==36 || q.op==38 || q.op==27 || q.op==21 || q.op==16 || q.op==17 || q.op==19 || q.op==4 || q.op==5 || q.op==7 || q.op==8 || q.op==12 || q.op==42 || q.op==43 || q.op==46 || q.op==47;
     if (writes && (zmk_studio_core_get_lock_state()!=ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED ||
         zmk_activity_get_state()!=ZMK_ACTIVITY_ACTIVE || corne_activity_sleep_transition())) {
         r->status=-EBUSY; return true;
@@ -310,11 +329,12 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
     case 6: r->status=corne_v21_rgb_get(r->values);
         if (!r->status) r->values_count=CORNE_V21_RGB_VALUES;
         break;
-    case 7: // index 0: left; index 1: left plus queued absolute right command.
-        if (q.index>1 || q.values_count!=CORNE_V21_RGB_VALUES || !corne_rgb_valid(q.values)) {
+    case 7: // 0 left, 1 both, 2 right only; right persistence is asynchronous.
+        if (q.index>2 || q.values_count!=CORNE_V21_RGB_VALUES || !corne_rgb_valid(q.values)) {
             r->status=-EINVAL; break;
         }
-        if (q.index==1 && !corne_split_peer_connected()) { r->status=-ENOTCONN; break; }
+        if (q.index && !corne_split_peer_connected()) { r->status=-ENOTCONN; break; }
+        if(q.index==2){r->status=rgb_peer(q.values);break;}
         r->status=corne_v21_rgb_set(q.values);
         if (!r->status) {
             r->values_count=CORNE_V21_RGB_VALUES;
@@ -435,15 +455,69 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
     case 35: // Confirm/cancel only after negotiated readback.
         if(q.offset>1){r->status=-EINVAL;break;}
         r->status=corne_link_confirm(q.index,q.offset==1);break;
-    case 36: // Durable all-user-settings restore. No bond/partition erase.
+    case 36: // FACTORY reset of both settings partitions, INCLUDING Bluetooth bonds.
         r->status=corne_recovery_start(r->values);r->values_count=5;break;
     case 37: // Recovery status, available even when reset is pending.
         corne_recovery_status(r->values);r->values_count=5;break;
     case 38: // Resume the same pending recovery ID, never start a second one.
         r->status=corne_recovery_resume();break;
     case 39: // Additional operation revision and persistence schema.
-        r->values_count=5;r->values[0]=CORNE_SERVICE_SCHEMA;r->values[1]=39;
+        r->values_count=5;r->values[0]=CORNE_SERVICE_SCHEMA;r->values[1]=CORNE_V22_REVISION;
         r->values[2]=CORNE_QUEUE_MIN;r->values[3]=CORNE_QUEUE_MAX;r->values[4]=CORNE_LATENCY_MAX;break;
+    case 40: // On-demand central resources; no permanent monitor.
+        if(q.offset>1||q.index>4){r->status=-EINVAL;break;}
+        r->values_count=4;
+        if(q.index==0)corne_resources_memory(r->values);
+        else if(q.index==1)corne_resources_uptime(r->values);
+        else if(q.index==2)corne_resources_nvs(q.offset==1,r->values);
+        else if(q.index==3)corne_resources_heap(r->values);
+        else corne_resources_cpu(q.offset,r->values);
+        break;
+    case 41: { // Independent Hold-Tap slot, active state and actual native ID.
+        const char *device;char label[25]={0};
+        r->status=corne_runtime_ht_get(q.index,r->values,&device,label);
+        if(!r->status){
+            r->values_count=10;r->total=CORNE_RUNTIME_HT_SLOTS;
+            r->offset=zmk_behavior_get_local_id(device);
+            snprintf(r->name,sizeof(r->name),"%s",device);
+            r->data.size=strlen(label);memcpy(r->data.bytes,label,r->data.size);
+        }
+        break;
+    }
+    case 42: // Create/update. 15 words; label occupies last six little-endian words.
+        if(q.values_count!=15){r->status=-EINVAL;break;}
+        r->status=corne_runtime_ht_set(q.index,q.values);break;
+    case 43: // Delete unused slot, refusing direct keymap references.
+        if(q.values_count){r->status=-EINVAL;break;}
+        r->status=corne_runtime_ht_clear(q.index);break;
+    case 44: { // Allowed nonrecursive native targets.
+        const char *name;
+        r->status=corne_runtime_ht_target(q.index,&name);
+        if(!r->status){r->total=corne_runtime_ht_target_count();
+            r->offset=zmk_behavior_get_local_id(name);snprintf(r->name,sizeof(r->name),"%s",name);}
+        break;
+    }
+    case 45:
+        if(q.offset>1){r->status=-EINVAL;break;}
+        r->status=corne_flash_get(q.index,q.offset==1,r->values);
+        if(!r->status)r->values_count=CORNE_FLASH_FIELDS;
+        break;
+    case 46: // 0 local, 1 both, 2 right; empty value list resets one profile.
+        if(q.index>=CORNE_FLASH_PROFILES||q.offset>2||
+            (q.values_count!=0&&q.values_count!=CORNE_FLASH_FIELDS)||
+            (q.values_count&&!corne_flash_valid(q.index,q.values))){r->status=-EINVAL;break;}
+        if(q.offset&&!corne_split_peer_connected()){r->status=-ENOTCONN;break;}
+        if(q.offset!=2)r->status=q.values_count?corne_flash_set(q.index,q.values):corne_flash_reset(q.index);
+        if(!r->status&&q.offset)r->status=flash_peer_record(q.index,q.values,!q.values_count);
+        break;
+    case 47: // Explicit resend of the complete current RGB record to right.
+        r->status=corne_v21_rgb_get(r->values);
+        if(!r->status){r->values_count=CORNE_V21_RGB_VALUES;r->status=rgb_peer(r->values);}
+        break;
+    case 48: // Feature descriptor. Factory-reset semantics are version 2.
+        r->values_count=7;r->values[0]=CORNE_V22_REVISION;r->values[1]=CORNE_RUNTIME_HT_SLOTS;
+        r->values[2]=corne_runtime_ht_target_count();r->values[3]=CORNE_FLASH_PROFILES;
+        r->values[4]=CORNE_FLASH_FIELDS;r->values[5]=2;r->values[6]=5;break;
     default: r->status=-ENOTSUP; break;
     }
     return true;
