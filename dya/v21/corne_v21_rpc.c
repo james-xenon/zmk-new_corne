@@ -13,6 +13,11 @@
 #include <zmk/studio/core.h>
 #include <zmk/studio/corne_studio_v17.h>
 #include <zmk/corne_v18_limits.h>
+#include <cormoran/zmk/custom_settings.h>
+#include <cormoran/runtime_combo/runtime_combo.h>
+#include <cormoran/zmk/runtime_macro.h>
+#include <cormoran/runtime_tapdance/runtime_tapdance.h>
+#include <cormoran/default-layer/default_layer.h>
 #include <pb_decode.h>
 #include <pb_encode.h>
 #include <proto/corne/v21/corne_v21.pb.h>
@@ -30,6 +35,13 @@ static int rgb_peer(const int32_t *v) {
     if (!corne_rgb_valid(v) || corne_activity_sleep_transition()) return -EBUSY;
     struct zmk_behavior_binding b={.behavior_dev=DEVICE_DT_NAME(DT_NODELABEL(rgb_ug)),
         .param1=corne_rgb_pack1(v),.param2=corne_rgb_pack2(v)};
+    struct zmk_behavior_binding_event ev={.position=0,.timestamp=k_uptime_get()};
+    return zmk_split_central_invoke_behavior(0,&b,ev,true);
+}
+static int monitor_peer(unsigned mode) {
+    if (!corne_split_peer_connected()) return -ENOTCONN;
+    struct zmk_behavior_binding b={.behavior_dev=DEVICE_DT_NAME(DT_NODELABEL(rgb_ug)),
+        .param1=CORNE_V21_MONITOR_TAG,.param2=mode};
     struct zmk_behavior_binding_event ev={.position=0,.timestamp=k_uptime_get()};
     return zmk_split_central_invoke_behavior(0,&b,ev,true);
 }
@@ -57,9 +69,18 @@ static int source_page(corne_v21_Response *r,unsigned index,unsigned offset) {
     size_t n=MIN(s->size-offset,sizeof(r->data.bytes));
     memcpy(r->data.bytes,s->data+offset,n); r->data.size=n; return 0;
 }
+/* Exact scopes from the pinned DYA modules. Never use a wildcard or
+ * erase the Bluetooth/settings partition. Suppress per-setting RPC
+ * notifications just as the upstream reset handler does. */
+static int reset_dya_scope(const char *name) {
+    zmk_custom_settings_notify_suppress_begin();
+    int rc=zmk_custom_settings_reset_scope(name,NULL,NULL,NULL);
+    zmk_custom_settings_notify_suppress_end();
+    return rc;
+}
 static int reset_scope(corne_v21_Response *r,unsigned mask) {
     // Deliberately scoped; never erase bonds, split identity, or unrelated settings.
-    if (!mask || (mask&~63u)) return -EINVAL;
+    if (!mask || (mask&~4095u)) return -EINVAL;
     unsigned done=0; int rc=0;
     if (mask&1u) {
         for (unsigned i=0;i<corne_ht_count();i++) { rc=corne_ht_reset(i); if (rc) goto end; }
@@ -86,6 +107,7 @@ static int reset_scope(corne_v21_Response *r,unsigned mask) {
         if (rc) goto end;
         done|=8;
         rc=corne_v18_send_limits();
+        if (rc) goto end;
     }
     if (mask&32u) {
         int32_t actual;
@@ -93,6 +115,46 @@ static int reset_scope(corne_v21_Response *r,unsigned mask) {
         if (rc==-ENOTCONN) rc=0; /* no active override survives a disconnect */
         if (rc) goto end;
         done|=32;
+    }
+    if (mask&64u) {
+        rc=reset_dya_scope(ZMK_RUNTIME_MACRO_SUBSYSTEM_ID);
+        if (rc) goto end;
+        done|=64;
+    }
+    if (mask&128u) {
+        rc=reset_dya_scope(ZMK_RUNTIME_COMBO_SUBSYSTEM_ID);
+        /* A direct scope reset bypasses the combo setter. Refresh decoded
+         * cache even if some records were reset before an error. */
+        zmk_runtime_combo_invalidate_cache();
+        if (rc) goto end;
+        done|=128;
+    }
+    if (mask&256u) {
+        rc=reset_dya_scope(ZMK_RUNTIME_TAPDANCE_SUBSYSTEM_ID);
+        if (rc) goto end;
+        done|=256;
+    }
+    if (mask&512u) {
+        rc=reset_dya_scope("cormoran__default_layer");
+        if (rc) goto end;
+        zmk_default_layer_resolve_and_apply("Corne user reset");
+        done|=512;
+    }
+    if (mask&1024u) {
+        /* Only overrides are user preferences; keep detected OS data. */
+        zmk_custom_settings_notify_suppress_begin();
+        rc=zmk_custom_settings_reset_scope("cormoran__os_detection","ble_override",NULL,NULL);
+        zmk_custom_settings_notify_suppress_end();
+        if (rc) goto end;
+        done|=1024;
+    }
+    if (mask&2048u) {
+        rc=corne_v21_watchdog_configure(0);
+        if (rc) goto end;
+        corne_v21_diag_capture(false,true);
+        rc=monitor_peer(0);
+        if (rc) goto end;
+        done|=2048;
     }
 end:
     r->values_count=1; r->values[0]=done; return rc;
@@ -111,21 +173,31 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
     if ((q.op==2 || q.op==3) && zmk_studio_core_get_lock_state()!=ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED) {
         r->status=-EACCES; return true;
     }
-    bool writes=q.op==4 || q.op==5 || q.op==7 || q.op==8 || q.op==9 || q.op==12;
+    /* These session-control calls mutate only RAM; they must not reset the
+     * activity timer. Explicit stop remains available during idle/sleep transition. */
+    if ((q.op==9 || q.op==13) &&
+        zmk_studio_core_get_lock_state()!=ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED) {
+        r->status=-EACCES; return true;
+    }
+    if ((q.op==9 || q.op==13) && q.index!=0 && corne_activity_sleep_transition()) {
+        r->status=-EBUSY; return true;
+    }
+    bool writes=q.op==4 || q.op==5 || q.op==7 || q.op==8 || q.op==12;
     if (writes && (zmk_studio_core_get_lock_state()!=ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED ||
         zmk_activity_get_state()!=ZMK_ACTIVITY_ACTIVE || corne_activity_sleep_transition())) {
         r->status=-EBUSY; return true;
     }
     switch (q.op) {
     case 0: // Capabilities: protocol, counts, radio compiled defaults, supported reset mask.
-        r->values_count=8; r->values[0]=corne_ht_count();
+        r->values_count=9; r->values[0]=corne_ht_count();
         r->values[1]=ARRAY_SIZE(corne_v21_sources); r->values[2]=37;
         r->values[3]=CONFIG_BT_CTLR_TX_PWR_DBM; r->values[4]=4;
-        r->values[5]=63; r->values[6]=1; r->values[7]=IS_ENABLED(CONFIG_BT_CTLR_TX_PWR_DYNAMIC_CONTROL); // active-only software watchdog, no auto-reset
+        r->values[5]=4095; r->values[6]=2; r->values[7]=IS_ENABLED(CONFIG_BT_CTLR_TX_PWR_DYNAMIC_CONTROL); // software monitor mode control, no auto-reset
+        r->values[8]=15000;
         break;
     case 1: { // Status, cached values only; -1 means not yet known.
         uint32_t age=UINT32_MAX;
-        r->values_count=10;
+        r->values_count=11;
         r->values[0]=corne_battery_read_percent();
         r->values[1]=corne_split_peer_connected()?corne_v21_right_battery(&age):-1;
         r->values[2]=age<=INT32_MAX?(int32_t)age:-1;
@@ -136,6 +208,7 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
         r->values[7]=corne_v21_watchdog_enabled();
         struct corne_v18_limits limits=corne_v18_get_limits();
         r->values[8]=limits.idle_ms; r->values[9]=limits.sleep_ms;
+        r->values[10]=corne_v21_watchdog_mode();
         break;
     }
     case 2: r->status=source_page(r,q.index,q.offset); break;
@@ -170,7 +243,7 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
         if (q.index>2) { r->status=-EINVAL; break; }
         corne_v21_diag_capture(q.index==1,q.index==2); break;
     case 10: r->status=corne_v21_diag_get(q.index,r->values);
-        if (!r->status) r->values_count=3;
+        if (!r->status) r->values_count=6;
         break;
     case 11:
         r->status=corne_v21_host_power(false,0,r->values);
@@ -181,6 +254,19 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
         r->status=corne_v21_host_power(true,q.values[0],r->values);
         if (!r->status) r->values_count=1;
         break;
+    case 13: { // Off / session (renew) / explicit continuous, boot-local.
+        if (q.index>2) { r->status=-EINVAL; break; }
+        r->status=corne_v21_watchdog_configure(q.index);
+        if (!r->status) {
+            r->values_count=3;
+            r->values[0]=corne_v21_watchdog_mode();
+            r->values[1]=corne_v21_watchdog_enabled();
+            /* Queue acceptance, not remote confirmation. A lost session
+             * stop or renewal expires on the right independently. */
+            r->values[2]=monitor_peer(q.index);
+        }
+        break;
+    }
     default: r->status=-ENOTSUP; break;
     }
     return true;

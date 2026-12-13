@@ -10,6 +10,7 @@
 #define CORNE_V21_RGB_VALUES 7u
 #define CORNE_V21_RGB_TAG 0xc2100000u
 #define CORNE_V21_RGB_MASK 0xfffe0000u
+#define CORNE_V21_MONITOR_TAG 0xc2120000u
 static inline uint32_t corne_rgb_pack1(const int32_t *v) {
     return CORNE_V21_RGB_TAG | (uint32_t)v[0] | ((uint32_t)v[1]<<1) | ((uint32_t)v[5]<<7) | ((uint32_t)v[6]<<10);
 }
@@ -50,6 +51,8 @@ int corne_v21_rgb_reset(void);
 int corne_v21_right_battery(uint32_t *age_ms);
 uint32_t corne_v21_watchdog_incidents(void);
 bool corne_v21_watchdog_enabled(void);
+int corne_v21_watchdog_configure(unsigned mode);
+unsigned corne_v21_watchdog_mode(void);
 int corne_v21_encoder_reset_all(void);
 void corne_v21_diag_event(uint32_t position,bool pressed);
 void corne_v21_diag_capture(bool enable,bool clear);

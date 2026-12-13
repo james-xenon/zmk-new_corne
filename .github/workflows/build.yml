@@ -491,7 +491,7 @@ jobs:
               cp "$BASE_DIR/zephyr/$rel" "$audit/zephyr/$rel"
             fi
           done
-          for rel in app/src/keymap.c app/include/zmk/keymap.h app/src/studio app/include/zmk/studio app/include/zmk/endpoints.h app/src/endpoints.c app/src/activity.c app/src/corne_v18_activity.inc app/include/zmk/corne_v18_limits.h app/src/rgb_underglow.c app/src/battery.c app/src/ext_power_generic.c app/src/corne_v21.h app/src/corne_v21_rgb.inc app/src/corne_v21_watchdog.c app/src/corne_v21_diagnostics.c app/src/corne_v21_radio.c app/src/behaviors/behavior_hold_tap.c app/src/behaviors/corne_v21_hold_tap.inc app/src/behaviors/corne_v21_identity.h app/src/behaviors/behavior_rgb_underglow.c app/src/split/bluetooth/central.c app/src/split/bluetooth/corne_v21_right_battery.inc app/CMakeLists.txt; do
+          for rel in app/src/keymap.c app/include/zmk/keymap.h app/src/studio app/include/zmk/studio app/include/zmk/endpoints.h app/src/endpoints.c app/src/activity.c app/src/corne_v18_activity.inc app/include/zmk/corne_v18_limits.h app/src/rgb_underglow.c app/src/battery.c app/src/ext_power_generic.c app/src/corne_v21.h app/src/corne_v21_rgb.inc app/src/corne_v21_watchdog.c app/src/corne_v21_monitor_policy.h app/src/corne_v21_diagnostics.c app/src/corne_v21_radio.c app/src/behaviors/behavior_hold_tap.c app/src/behaviors/corne_v21_hold_tap.inc app/src/behaviors/corne_v21_identity.h app/src/behaviors/behavior_rgb_underglow.c app/src/split/bluetooth/central.c app/src/split/bluetooth/corne_v21_right_battery.inc app/CMakeLists.txt; do
             if [ -e "$BASE_DIR/zmk/$rel" ]; then
               mkdir -p "$audit/zmk/$(dirname "$rel")"
               cp -R "$BASE_DIR/zmk/$rel" "$audit/zmk/$rel"

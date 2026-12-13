@@ -139,5 +139,106 @@ def source_test():
     assert 'test_v21_host.py' in workflow and 'install_v21.py' in workflow
     assert 'CONFIG_BT_CTLR_TX_PWR_DBM=4' in workflow and 'CONFIG_BT_CTLR_TX_PWR_DBM=8' in workflow
     print('Workflow: four jobs retained; strict anchor rejection OK')
+
+MONITOR_STUB = r"""
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <assert.h>
+struct k_spinlock { int unused; };
+typedef int k_spinlock_key_t;
+static inline int k_spin_lock(struct k_spinlock *p){(void)p;return 0;}
+static inline void k_spin_unlock(struct k_spinlock *p,int k){(void)p;(void)k;}
+typedef int atomic_t;
+static inline int atomic_get(atomic_t *p){return *p;}
+static inline int atomic_set(atomic_t *p,int v){int old=*p;*p=v;return old;}
+static inline int atomic_clear(atomic_t *p){return atomic_set(p,0);}
+struct k_work {void (*fn)(struct k_work *);};
+struct k_timer {void (*fn)(struct k_timer *);bool active;};
+#define K_WORK_DEFINE(name,fn) struct k_work name={fn}
+#define K_TIMER_DEFINE(name,fn,stop) struct k_timer name={fn,false}
+#define K_SECONDS(s) ((s)*1000)
+static int starts,stops,submissions;
+static int64_t now;
+static inline int64_t k_uptime_get(void){return now;}
+static inline int k_work_submit(struct k_work *w){(void)w;submissions++;return 1;}
+static inline void k_timer_start(struct k_timer *t,int a,int b){
+    assert(a==2000 && b==2000);t->active=true;starts++;
+}
+static inline void k_timer_stop(struct k_timer *t){t->active=false;stops++;}
+enum zmk_activity_state { ZMK_ACTIVITY_ACTIVE,ZMK_ACTIVITY_IDLE,ZMK_ACTIVITY_SLEEP };
+static enum zmk_activity_state activity=ZMK_ACTIVITY_ACTIVE;
+static inline enum zmk_activity_state zmk_activity_get_state(void){return activity;}
+typedef int zmk_event_t;
+#define ZMK_EV_EVENT_BUBBLE 0
+#define ZMK_LISTENER(name,fn)
+#define ZMK_SUBSCRIPTION(name,event)
+"""
+MONITOR_TEST = r"""
+#include <stdio.h>
+#include "stub.h"
+static bool sleeping;
+bool corne_activity_sleep_transition(void){return sleeping;}
+#include "watchdog.c"
+#include "diagnostics.c"
+int main(void) {
+    int32_t v[6];
+    assert(!corne_v21_watchdog_enabled() && starts==0);
+    listener(NULL);
+    assert(starts==0 && submissions==0);
+    assert(corne_v21_watchdog_configure(3)==-EINVAL);
+    assert(!corne_v21_watchdog_configure(1) && starts==1);
+    now=2000;tick(&corne_v21_monitor);assert(submissions==1);
+    now=10000;tick(&corne_v21_monitor);assert(corne_v21_watchdog_incidents()==1);
+    now=12000;tick(&corne_v21_monitor);assert(corne_v21_watchdog_incidents()==1);
+    heartbeat(&corne_v21_heartbeat);
+    now=14000;assert(!corne_v21_watchdog_configure(1));assert(starts==1);
+    now=15000;tick(&corne_v21_monitor);assert(corne_v21_watchdog_enabled());
+    activity=ZMK_ACTIVITY_IDLE;listener(NULL);assert(!corne_v21_watchdog_enabled());
+    assert(corne_v21_watchdog_mode()==1);
+    now=30000;activity=ZMK_ACTIVITY_ACTIVE;listener(NULL);
+    assert(!corne_v21_watchdog_enabled() && corne_v21_watchdog_mode()==0);
+    assert(!corne_v21_watchdog_configure(1));
+    now=45000;tick(&corne_v21_monitor);
+    assert(!corne_v21_monitor.active && corne_v21_watchdog_mode()==0);
+    assert(!corne_v21_watchdog_configure(2));now+=60000;
+    tick(&corne_v21_monitor);assert(corne_v21_watchdog_enabled());
+    sleeping=true;tick(&corne_v21_monitor);assert(!corne_v21_monitor.active);
+    sleeping=false;listener(NULL);assert(corne_v21_watchdog_enabled());
+    assert(!corne_v21_watchdog_configure(0));assert(!corne_v21_monitor.active);
+    int count=submissions;now+=100000;tick(&corne_v21_monitor);assert(submissions==count);
+
+    corne_v21_diag_event(2,true);
+    assert(!corne_v21_diag_get(2,v) && v[0]==0 && !v[2]);
+    corne_v21_diag_capture(true,true);
+    corne_v21_diag_event(2,true);now+=4;corne_v21_diag_event(2,false);
+    assert(!corne_v21_diag_get(2,v) && v[0]==1 && v[1]==1 && v[2]==1 && v[3]==4 && v[4]==1);
+    now+=1;corne_v21_diag_event(2,false);
+    assert(!corne_v21_diag_get(2,v) && v[5]==1);
+    now+=15000;corne_v21_diag_event(2,true);
+    assert(!corne_v21_diag_get(2,v) && v[0]==1 && v[1]==2 && !v[2]);
+    corne_v21_diag_capture(true,false);
+    corne_v21_diag_event(2,true);
+    assert(!corne_v21_diag_get(2,v) && v[0]==2 && v[3]==-1);
+    corne_v21_diag_capture(false,true);
+    assert(!corne_v21_diag_get(2,v) && v[0]==0 && v[1]==0 && !v[2] && v[4]==0);
+    assert(corne_v21_diag_get(64,v)==-ERANGE);
+    assert((CORNE_V21_MONITOR_TAG & CORNE_V21_RGB_MASK)!=CORNE_V21_RGB_TAG);
+    puts("Monitor: OFF boot, renew, expiry, idle, sleep, continuous, stop; diagnostic lease and counters OK");
+    return 0;
+}
+"""
+def run_monitor_c():
+    with tempfile.TemporaryDirectory() as td:
+        p=Path(td); (p/'stub.h').write_text(MONITOR_STUB)
+        for name in ('zephyr/kernel.h','zephyr/sys/atomic.h','zmk/activity.h',
+                     'zmk/event_manager.h','zmk/events/activity_state_changed.h'):
+            q=p/name;q.parent.mkdir(parents=True,exist_ok=True);q.write_text('#include "stub.h"\n')
+        (p/'corne_v21_monitor_policy.h').write_bytes((SRC/'monitor_policy.h').read_bytes())
+        (p/'test.c').write_text(MONITOR_TEST)
+        subprocess.run(['cc','-std=c11','-O2','-I',str(p),'-I',str(SRC),str(p/'test.c'),'-o',str(p/'test')],check=True)
+        subprocess.run([str(p/'test')],check=True)
+
 if __name__=='__main__':
-    run_c();source_test()
+    run_c();source_test();run_monitor_c()

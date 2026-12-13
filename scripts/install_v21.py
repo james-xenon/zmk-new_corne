@@ -30,6 +30,12 @@ def rgb_behavior(s):
     anchor='static int on_keymap_binding_pressed(struct zmk_behavior_binding *binding,\n                                     struct zmk_behavior_binding_event event) {'
     return once(s,anchor,anchor+'''
 #if !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+    if (binding->param1 == CORNE_V21_MONITOR_TAG) {
+        extern bool corne_activity_remote_allowed(void);
+        /* Stop is safe even during manual sleep. Never record activity. */
+        if (binding->param2 && !corne_activity_remote_allowed()) return -EBUSY;
+        return corne_v21_watchdog_configure(binding->param2);
+    }
     if ((binding->param1 & CORNE_V21_RGB_MASK) == CORNE_V21_RGB_TAG) {
         extern bool corne_activity_remote_allowed(void);
         if (!corne_activity_remote_allowed()) return -EBUSY;
@@ -87,6 +93,7 @@ def plan(base,role):
     add_new('rgb_api.inc',src/'corne_v21_rgb.inc')
     add_new('corne_v21.h',src/'corne_v21.h')
     add_new('watchdog.c',src/'corne_v21_watchdog.c')
+    add_new('monitor_policy.h',src/'corne_v21_monitor_policy.h')
     p=src/'behaviors/behavior_rgb_underglow.c'; put(p,rgb_behavior(read(p)))
     cmake=app/'CMakeLists.txt'; cm=read(cmake)
     # This source is added on ordinary left/right builds only; settings-reset
