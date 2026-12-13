@@ -7,7 +7,7 @@ ROOT=Path(__file__).resolve().parents[1]
 SRC=ROOT/'dya/v21/v22'
 sys.path.insert(0,str(ROOT/'scripts'))
 from install_v21_extended import extend_widget
-from install_v22 import flash_widget
+from install_v22 import flash_widget,patch_usage_auto_enable
 from install_v21 import runtime_keymap
 
 def fragment(path):
@@ -150,7 +150,56 @@ int main(void){
     puts("Flash profiles: independent colors/timing, persistence/reload, failed save, defaults, low-battery disable and threshold OK");
 }
 """
+def test_usage_auto_enable():
+    # Both exact failing expressions in the CI log must compile with
+    # the normal Kconfig representation: undefined for n, 1 for y.
+    # The following small macro adapter implements this boolean case.
+    import tempfile,subprocess
+    for expr in ('cpu->usage->track_usage','new_thread->base.usage.track_usage'):
+        original='    '+expr+' =\n        CONFIG_SCHED_THREAD_USAGE_AUTO_ENABLE;'
+        patched=patch_usage_auto_enable(original)
+        assert patched==original.replace('CONFIG_SCHED_THREAD_USAGE_AUTO_ENABLE;',
+                                          'IS_ENABLED(CONFIG_SCHED_THREAD_USAGE_AUTO_ENABLE);')
+        try:patch_usage_auto_enable(patched)
+        except RuntimeError:pass
+        else:raise AssertionError('Double patch accepted')
+        try:patch_usage_auto_enable('unrelated source')
+        except RuntimeError:pass
+        else:raise AssertionError('Missing anchor accepted')
+        source=("""
+#include <assert.h>
+#include <stdbool.h>
+#define CAT0(x,y) x##y
+#define CAT(x,y) CAT0(x,y)
+#define BOOL_1 1,
+#define SECOND(a,b,...) b
+#define PICK(...) SECOND(__VA_ARGS__,0)
+#define IS_ENABLED(x) PICK(CAT(BOOL_,x) 1)
+struct usage {bool track_usage;};
+struct cpu_data {struct usage *usage;};
+struct base_data {struct usage usage;};
+struct thread_data {struct base_data base;};
+int main(void){
+    struct usage u={true};
+    struct cpu_data c={&u},*cpu=&c;
+    struct thread_data t={.base.usage={true}},*new_thread=&t;
+""" + patched + """
+    assert("""+expr+""" == EXPECTED);
+    return 0;
+}
+""")
+        with tempfile.TemporaryDirectory() as d:
+            c=Path(d)/'test.c';exe=Path(d)/'test';c.write_text(source)
+            for enabled in (False,True):
+                flags=['-DCONFIG_SCHED_THREAD_USAGE_AUTO_ENABLE=1'] if enabled else []
+                subprocess.run(['cc','-std=c11','-DEXPECTED='+str(int(enabled)),*flags,str(c),'-o',str(exe)],check=True)
+                subprocess.run([str(exe)],check=True)
+    conf=(ROOT/'config/eyelash_corne.conf').read_text().splitlines()
+    assert 'CONFIG_SCHED_THREAD_USAGE_AUTO_ENABLE=n' in conf
+    print('Zephyr 3.5: both boot assignments compile and keep statistics disabled with Kconfig=n')
+
 def main():
+    test_usage_auto_enable()
     r=(ROOT/'dya/v21/final/recovery.c').read_text()
     constants=r[r.index('#define RESET_PENDING'):r.index('static struct reset_record record=')]
     boot=r[r.index('static bool valid_record'):r.index('SYS_INIT(factory_boot_clear')]

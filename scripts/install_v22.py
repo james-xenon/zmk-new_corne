@@ -33,6 +33,12 @@ static bool critical_warning_allowed(void) {
         if marker not in snippet:raise RuntimeError('V22 wrong battery request')
         s=s[:start]+snippet.replace('enqueue_indicator(make_battery_request(',f'enqueue_indicator(corne_flash_apply({i},make_battery_request(').replace('INDICATOR_KIND_BATTERY_CRITICAL),','INDICATOR_KIND_BATTERY_CRITICAL)),')+s[start+len(snippet):]
     return s
+def patch_usage_auto_enable(s):
+    """Zephyr 3.5 Kconfig omits a disabled boolean from autoconf.h.
+    Preserve false at boot and true when the option is enabled."""
+    return once(s,'CONFIG_SCHED_THREAD_USAGE_AUTO_ENABLE;',
+                'IS_ENABLED(CONFIG_SCHED_THREAD_USAGE_AUTO_ENABLE);')
+
 def extend_v22_plan(base,role,edits,cm):
     src=base/'zmk/app/src'
     def read(p):return edits[p].decode() if p in edits else p.read_text()
@@ -42,6 +48,11 @@ def extend_v22_plan(base,role,edits,cm):
         put(p,(SRC/n).read_bytes())
     copy('corne_v22.h',src/'corne_v22.h')
     copy('resources.c',src/'corne_resources.c')
+    # Fix both kernel call sites on the isolated west checkout. Never
+    # alter generated Kconfig or globally force statistics on.
+    for name in ('init.c','thread.c'):
+        p=base/'zephyr/kernel'/name
+        put(p,patch_usage_auto_enable(read(p)))
     p=src/'behaviors/behavior_rgb_underglow.c'
     s=once(read(p),'#include "../corne_final_api.h"','#include "../corne_final_api.h"\n#include "../corne_v22.h"')
     s=once(s,'    if (binding->param1 == CORNE_V21_POLICY_TAG) {','''    if ((binding->param1&0xffff0000u)==CORNE_FLASH_TAG) {
