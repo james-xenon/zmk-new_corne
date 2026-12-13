@@ -5,6 +5,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/sys/util.h>
+#include <zephyr/logging/log.h>
 #include <zmk/activity.h>
 #include <zmk/keymap.h>
 #include <zmk/behavior.h>
@@ -23,6 +24,9 @@
 #include <proto/corne/v21/corne_v21.pb.h>
 #include "../corne_v21.h"
 #include "corne_v21_sources.inc"
+
+/* Custom RPC response-buffer macros expand LOG_DBG in this translation unit. */
+LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 extern int corne_battery_read_percent(void);
 extern volatile uint32_t corne_boot_resetreas;
 extern bool corne_activity_sleep_transition(void);

@@ -20,3 +20,16 @@ Host verification for this candidate: V12, V14, V15, V17, V18.5, V20, V21 passed
 `docs/V21_RPC.md` specifies wire and reset semantics. Use capability discovery and errors, not assumptions. Move Subsystems and raw Custom Settings to Developer; present common settings as named controls, hide physical PMW3610 where not present. Keep static and runtime lists distinguishable. Display data unavailable and last update rather than invented values. Do not allow editing V21 settings on V20.
 
 Version note: the Device Info version label remains `Corne V21` plus the actual configuration commit hash. V21.1 identifies this correction package.
+
+## V21.2 — RPC logging compile correction
+Incremental patch for V21.1, not standalone on V20.
+GitHub Actions log logs_132749291631.zip: all host gates passed; right
+and both settings-reset builds succeeded; left ARM compilation failed
+in the response-buffer macro because __log_level was undeclared.
+Added the logging header and LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL)
+before the RPC macros, following the existing V17/V18 pattern.
+The new source regression guard passed and rejects the previous source.
+Full local V21 test rerun timed out; no full ARM rebuild or hardware
+test has been performed for V21.2. No protocol, monitor policy,
+power management or runtime logic changed. Previously documented
+missing features remain outstanding.

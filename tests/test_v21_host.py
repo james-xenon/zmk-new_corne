@@ -240,5 +240,23 @@ def run_monitor_c():
         subprocess.run(['cc','-std=c11','-O2','-I',str(p),'-I',str(SRC),str(p/'test.c'),'-o',str(p/'test')],check=True)
         subprocess.run([str(p/'test')],check=True)
 
+
+def rpc_logging_test():
+    # Prevent recurrence of the missing log module in the V21.1 ARM log.
+    source = (SRC / "corne_v21_rpc.c").read_text()
+    def check(s):
+        include = s.index("#include <zephyr/logging/log.h>")
+        decl = s.index("LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);")
+        macro = s.index("ZMK_RPC_CUSTOM_SUBSYSTEM_RESPONSE_BUFFER(corne__v21,")
+        assert include < decl < macro, "Logging declaration must precede RPC macro"
+    check(source)
+    try:
+        check(source.replace("LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);", ""))
+    except (ValueError, AssertionError):
+        pass
+    else:
+        raise AssertionError("Missing logging declaration accepted")
+    print("RPC logging: declaration precedes macro; missing declaration rejected")
+
 if __name__=='__main__':
-    run_c();source_test();run_monitor_c()
+    run_c();source_test();run_monitor_c();rpc_logging_test()
