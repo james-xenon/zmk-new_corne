@@ -201,7 +201,8 @@ def verify(base,central,extended=False):
     for path,data in power_sources(base).items():
         if extended and path==base/"zmk-ws2812-driver/src/widget.c":
             from install_v21_extended import extend_widget
-            data=extend_widget(data.decode()).encode()
+            from install_v22 import flash_widget
+            data=flash_widget(extend_widget(data.decode())).encode()
         require(path.is_file() and path.read_bytes()==data,
                 "V20 integrated power source mismatch: "+str(path))
     print("V20 integrated activity, widget and runtime limits verified; no second source rewrite")

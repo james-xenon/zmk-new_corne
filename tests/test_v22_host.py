@@ -198,8 +198,52 @@ int main(void){
     assert 'CONFIG_SCHED_THREAD_USAGE_AUTO_ENABLE=n' in conf
     print('Zephyr 3.5: both boot assignments compile and keep statistics disabled with Kconfig=n')
 
+def test_post_build_verifier():
+    import tempfile
+    import install_v18 as install
+    with tempfile.TemporaryDirectory() as td:
+        base=Path(td)
+        power=install.power_sources(base)
+        for p,data in power.items():
+            p.parent.mkdir(parents=True,exist_ok=True)
+            p.write_bytes(data)
+        widget=base/'zmk-ws2812-driver/src/widget.c'
+        stock=power[widget]
+        v21=extend_widget(stock.decode()).encode()
+        v22=flash_widget(v21.decode()).encode()
+        assert stock!=v21 and v21!=v22
+        def reject(role,extended,path):
+            try:install.verify(base,role,extended)
+            except RuntimeError as exc:
+                assert 'integrated power source mismatch' in str(exc)
+                assert str(path) in str(exc)
+            else:raise AssertionError('Modified or stale source accepted: '+str(path))
+        for role in (False,True):
+            widget.write_bytes(stock)
+            install.verify(base,role)
+            reject(role,True,widget)
+            widget.write_bytes(v21)
+            reject(role,True,widget)
+            widget.write_bytes(v22)
+            install.verify(base,role,True)
+            reject(role,False,widget)
+            widget.write_bytes(v22+b'\n/* Unexpected source change */\n')
+            reject(role,True,widget)
+            widget.write_bytes(v22)
+            for other,data in power.items():
+                if other==widget:continue
+                other.write_bytes(data+b'\n/* Unexpected source change */\n')
+                reject(role,True,other)
+                other.write_bytes(data)
+            install.verify(base,role,True)
+            assert widget.read_bytes()==v22
+        widget.unlink()
+        reject(True,True,widget)
+    print('Post-build verifier: correct V22 accepted, V20/V21, damaged and missing sources rejected for both roles')
+
 def main():
     test_usage_auto_enable()
+    test_post_build_verifier()
     r=(ROOT/'dya/v21/final/recovery.c').read_text()
     constants=r[r.index('#define RESET_PENDING'):r.index('static struct reset_record record=')]
     boot=r[r.index('static bool valid_record'):r.index('SYS_INIT(factory_boot_clear')]
