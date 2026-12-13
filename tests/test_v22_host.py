@@ -7,7 +7,7 @@ ROOT=Path(__file__).resolve().parents[1]
 SRC=ROOT/'dya/v21/v22'
 sys.path.insert(0,str(ROOT/'scripts'))
 from install_v21_extended import extend_widget
-from install_v22 import flash_widget,patch_usage_auto_enable
+from install_v22 import flash_widget,restore_startup_order,ble_startup_retry
 from install_v21 import runtime_keymap
 
 def fragment(path):
@@ -31,8 +31,8 @@ struct flash_area {void *fa_dev;size_t fa_off,fa_size;};
 static struct nvs_fs fs={true,(void*)1,0xec000,4096,8};
 static struct flash_area area={(void*)1,0xec000,32768};
 static uint32_t marker[3];
-static int erase,boots,fail,init_error,open_error,short_read;
-static int settings_subsys_init(void){return init_error;}
+static int erase,boots,fail,open_error,short_read;
+
 static ssize_t read_marker(void *arg,void *dest,size_t n){memcpy(dest,marker,n);return short_read?0:(ssize_t)n;}
 static int settings_load_subtree_direct(const char *name,int (*cb)(const char *,size_t,settings_read_cb,void *,void *),void *p){
     assert(!strcmp(name,"corne_factory2"));return cb("state",12,read_marker,0,p);
@@ -46,18 +46,18 @@ static int boot_erase_error;
 """
 FACTORY_TEST=r"""
 int main(void){
-    factory_boot_clear();assert(!erase&&!boots);
-    marker[0]=1;marker[1]=123;marker[2]=16;factory_boot_clear();assert(!erase);
-    marker[0]=2;marker[2]=3;factory_boot_clear();assert(!erase);
-    marker[2]=16;factory_boot_clear();assert(!erase);marker[2]=26;short_read=1;factory_boot_clear();assert(!erase);short_read=0;
-    marker[1]=0;factory_boot_clear();assert(!erase);marker[1]=123;
-    fs.offset=0;factory_boot_clear();assert(!erase&&boot_erase_error==-EINVAL);fs.offset=0xec000;
-    fs.sector_count=7;factory_boot_clear();assert(!erase&&boot_erase_error==-EINVAL);fs.sector_count=8;
-    fs.flash_device=(void*)2;factory_boot_clear();assert(!erase);fs.flash_device=(void*)1;
-    fs.ready=false;factory_boot_clear();assert(!erase);fs.ready=true;
-    open_error=-EIO;factory_boot_clear();assert(!erase&&boot_erase_error==-EIO);open_error=0;
-    fail=-EIO;factory_boot_clear();assert(erase==1&&!boots&&boot_erase_error==-EIO);fail=0;
-    factory_boot_clear();assert(erase==2&&boots==1);
+    corne_factory_before_settings_load();assert(!erase&&!boots);
+    marker[0]=1;marker[1]=123;marker[2]=16;corne_factory_before_settings_load();assert(!erase);
+    marker[0]=2;marker[2]=3;corne_factory_before_settings_load();assert(!erase);
+    marker[2]=16;corne_factory_before_settings_load();assert(!erase);marker[2]=26;short_read=1;corne_factory_before_settings_load();assert(!erase);short_read=0;
+    marker[1]=0;corne_factory_before_settings_load();assert(!erase);marker[1]=123;
+    fs.offset=0;corne_factory_before_settings_load();assert(!erase&&boot_erase_error==-EINVAL);fs.offset=0xec000;
+    fs.sector_count=7;corne_factory_before_settings_load();assert(!erase&&boot_erase_error==-EINVAL);fs.sector_count=8;
+    fs.flash_device=(void*)2;corne_factory_before_settings_load();assert(!erase);fs.flash_device=(void*)1;
+    fs.ready=false;corne_factory_before_settings_load();assert(!erase);fs.ready=true;
+    open_error=-EIO;corne_factory_before_settings_load();assert(!erase&&boot_erase_error==-EIO);open_error=0;
+    fail=-EIO;corne_factory_before_settings_load();assert(erase==1&&!boots&&boot_erase_error==-EIO);fail=0;
+    corne_factory_before_settings_load();assert(erase==2&&boots==1);
     puts("Factory boot erase: marker/schema checks, short read, partition offset/size/device, backend failure and success OK");
 }
 """
@@ -150,53 +150,64 @@ int main(void){
     puts("Flash profiles: independent colors/timing, persistence/reload, failed save, defaults, low-battery disable and threshold OK");
 }
 """
-def test_usage_auto_enable():
-    # Both exact failing expressions in the CI log must compile with
-    # the normal Kconfig representation: undefined for n, 1 for y.
-    # The following small macro adapter implements this boolean case.
+def test_ble_startup():
+    # Exercise the real source transformations on the exact pinned
+    # ZMK function anchors. The firmware still uses stock BLE policy.
     import tempfile,subprocess
-    for expr in ('cpu->usage->track_usage','new_thread->base.usage.track_usage'):
-        original='    '+expr+' =\n        CONFIG_SCHED_THREAD_USAGE_AUTO_ENABLE;'
-        patched=patch_usage_auto_enable(original)
-        assert patched==original.replace('CONFIG_SCHED_THREAD_USAGE_AUTO_ENABLE;',
-                                          'IS_ENABLED(CONFIG_SCHED_THREAD_USAGE_AUTO_ENABLE);')
-        try:patch_usage_auto_enable(patched)
-        except RuntimeError:pass
-        else:raise AssertionError('Double patch accepted')
-        try:patch_usage_auto_enable('unrelated source')
-        except RuntimeError:pass
-        else:raise AssertionError('Missing anchor accepted')
-        source=("""
+    main=restore_startup_order("int main(void) {\n    settings_subsys_init();\n    settings_load();\n    return 0;\n}\n")
+    assert main.index('settings_subsys_init()')<main.index('corne_factory_before_settings_load()')<main.index('settings_load();')
+    assert main.count('settings_subsys_init()')==1
+    stock="""static void zmk_ble_ready(int err) {
+    LOG_DBG("ready? %d", err);
+    if (err) {
+        LOG_ERR("Bluetooth init failed (err %d)", err);
+        return;
+    }
+
+    update_advertising();
+}"""
+    source=ble_startup_retry(stock)
+    adapter=r"""
 #include <assert.h>
-#include <stdbool.h>
-#define CAT0(x,y) x##y
-#define CAT(x,y) CAT0(x,y)
-#define BOOL_1 1,
-#define SECOND(a,b,...) b
-#define PICK(...) SECOND(__VA_ARGS__,0)
-#define IS_ENABLED(x) PICK(CAT(BOOL_,x) 1)
-struct usage {bool track_usage;};
-struct cpu_data {struct usage *usage;};
-struct base_data {struct usage usage;};
-struct thread_data {struct base_data base;};
+#include <stdint.h>
+#define ZMK_BLE_PROFILE_COUNT 5
+#define LOG_DBG(...) do {} while (0)
+#define LOG_ERR(...) do {} while (0)
+#define ARG_UNUSED(x) (void)(x)
+#define K_MSEC(x) (x)
+struct k_work {int unused;};
+#define K_WORK_DELAYABLE_DEFINE(name,fn) struct k_work name
+static int active_profile, attempts, failures, scheduled;
+static int update_advertising(void){attempts++;return failures>0?(failures--,-1):0;}
+static int k_work_reschedule(struct k_work *w,int delay){assert(delay==500);scheduled++;return 0;}
+"""
+    cases=r"""
 int main(void){
-    struct usage u={true};
-    struct cpu_data c={&u},*cpu=&c;
-    struct thread_data t={.base.usage={true}},*new_thread=&t;
-""" + patched + """
-    assert("""+expr+""" == EXPECTED);
-    return 0;
+    active_profile=3;zmk_ble_ready(0);assert(active_profile==3&&attempts==1&&!scheduled);
+    active_profile=9;zmk_ble_ready(0);assert(active_profile==0&&attempts==2&&!scheduled);
+    zmk_ble_ready(-1);assert(attempts==2&&!scheduled);
+    failures=10;attempts=scheduled=0;zmk_ble_ready(0);
+    assert(attempts==1&&scheduled==1);
+    for(int i=0;i<4;i++)corne_adv_retry(&corne_adv_retry_work);
+    assert(attempts==5&&scheduled==4&&!corne_adv_retries);
+    failures=1;attempts=scheduled=0;zmk_ble_ready(0);
+    corne_adv_retry(&corne_adv_retry_work);
+    assert(attempts==2&&scheduled==1);
 }
-""")
-        with tempfile.TemporaryDirectory() as d:
-            c=Path(d)/'test.c';exe=Path(d)/'test';c.write_text(source)
-            for enabled in (False,True):
-                flags=['-DCONFIG_SCHED_THREAD_USAGE_AUTO_ENABLE=1'] if enabled else []
-                subprocess.run(['cc','-std=c11','-DEXPECTED='+str(int(enabled)),*flags,str(c),'-o',str(exe)],check=True)
-                subprocess.run([str(exe)],check=True)
+"""
+    compile_run('v22-ble-startup',adapter+source+cases)
     conf=(ROOT/'config/eyelash_corne.conf').read_text().splitlines()
-    assert 'CONFIG_SCHED_THREAD_USAGE_AUTO_ENABLE=n' in conf
-    print('Zephyr 3.5: both boot assignments compile and keep statistics disabled with Kconfig=n')
+    assert 'CONFIG_THREAD_RUNTIME_STATS=n' in conf
+    assert not any(l.startswith('CONFIG_SCHED_THREAD_USAGE') and l.endswith('=y') for l in conf)
+    assert 'CONFIG_SYS_HEAP_RUNTIME_STATS=y' in conf
+    recovery=(ROOT/'dya/v21/final/recovery.c').read_text()
+    assert 'SYS_INIT(' not in recovery and 'settings_subsys_init();' not in recovery
+    ready=recovery[recovery.index('void corne_recovery_peer_ready'):recovery.index('static int send_reset')]
+    # Boot and reconnect cannot re-arm an unfinished reset automatically.
+    peer=ready.split('/* This path')[0]
+    boot=ready[ready.index('void corne_recovery_boot_ready'):]
+    assert 'k_sem_give' not in peer and 'k_sem_give' not in boot
+    print('BLE startup: normal settings order, bounded retries, invalid-profile guard, no automatic reset replay, CPU stats off')
 
 def test_post_build_verifier():
     import tempfile
@@ -242,11 +253,11 @@ def test_post_build_verifier():
     print('Post-build verifier: correct V22 accepted, V20/V21, damaged and missing sources rejected for both roles')
 
 def main():
-    test_usage_auto_enable()
+    test_ble_startup()
     test_post_build_verifier()
     r=(ROOT/'dya/v21/final/recovery.c').read_text()
     constants=r[r.index('#define RESET_PENDING'):r.index('static struct reset_record record=')]
-    boot=r[r.index('static bool valid_record'):r.index('SYS_INIT(factory_boot_clear')]
+    boot=r[r.index('static bool valid_record'):r.index('static int commit(')]
     compile_run('v22-factory',FACTORY_STUB+constants+boot+FACTORY_TEST)
     devices=''.join(f'static const struct behavior_hold_tap_config cfg{i}={{.hold_behavior_dev="none",.tap_behavior_dev="none",.tapping_term_ms=200}};\nstatic const struct device corneht{i}={{"corneht{i}",&cfg{i}}};\n' for i in range(32))
     compile_run('v22-ht',STUB+HT_STUB+devices+fragment(SRC/'runtime_ht.inc')+HT_TEST)

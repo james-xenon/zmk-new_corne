@@ -33,11 +33,56 @@ static bool critical_warning_allowed(void) {
         if marker not in snippet:raise RuntimeError('V22 wrong battery request')
         s=s[:start]+snippet.replace('enqueue_indicator(make_battery_request(',f'enqueue_indicator(corne_flash_apply({i},make_battery_request(').replace('INDICATOR_KIND_BATTERY_CRITICAL),','INDICATOR_KIND_BATTERY_CRITICAL)),')+s[start+len(snippet):]
     return s
-def patch_usage_auto_enable(s):
-    """Zephyr 3.5 Kconfig omits a disabled boolean from autoconf.h.
-    Preserve false at boot and true when the option is enabled."""
-    return once(s,'CONFIG_SCHED_THREAD_USAGE_AUTO_ENABLE;',
-                'IS_ENABLED(CONFIG_SCHED_THREAD_USAGE_AUTO_ENABLE);')
+def restore_startup_order(s):
+    return once(s,'    settings_subsys_init();\n    settings_load();',
+                '    if (!settings_subsys_init()) {\n'
+                '        corne_factory_before_settings_load();\n'
+                '    }\n'
+                '    settings_load();')
+
+def ble_startup_retry(s):
+    # Pinned ZMK v0.3.0: zmk_ble_ready ignores an error from the initial
+    # update_advertising(). Retry only failures, no continuous radio task.
+    old="""static void zmk_ble_ready(int err) {
+    LOG_DBG("ready? %d", err);
+    if (err) {
+        LOG_ERR("Bluetooth init failed (err %d)", err);
+        return;
+    }
+
+    update_advertising();
+}"""
+    new="""static unsigned corne_adv_retries;
+static void corne_adv_retry(struct k_work *work);
+K_WORK_DELAYABLE_DEFINE(corne_adv_retry_work, corne_adv_retry);
+static void corne_adv_retry(struct k_work *work) {
+    ARG_UNUSED(work);
+    if (update_advertising() && corne_adv_retries) {
+        corne_adv_retries--;
+        if (corne_adv_retries) {
+            k_work_reschedule(&corne_adv_retry_work, K_MSEC(500));
+        }
+    }
+}
+
+static void zmk_ble_ready(int err) {
+    LOG_DBG("ready? %d", err);
+    if (err) {
+        LOG_ERR("Bluetooth init failed (err %d)", err);
+        return;
+    }
+
+    /* A corrupt active-profile index must not access profiles out of bounds.
+     * Valid profile addresses and existing bonds are left untouched. */
+    if (active_profile >= ZMK_BLE_PROFILE_COUNT) {
+        active_profile = 0;
+    }
+    if (update_advertising()) {
+        corne_adv_retries = 4;
+        k_work_reschedule(&corne_adv_retry_work, K_MSEC(500));
+    }
+}"""
+    return once(s,old,new)
 
 def extend_v22_plan(base,role,edits,cm):
     src=base/'zmk/app/src'
@@ -48,11 +93,12 @@ def extend_v22_plan(base,role,edits,cm):
         put(p,(SRC/n).read_bytes())
     copy('corne_v22.h',src/'corne_v22.h')
     copy('resources.c',src/'corne_resources.c')
-    # Fix both kernel call sites on the isolated west checkout. Never
-    # alter generated Kconfig or globally force statistics on.
-    for name in ('init.c','thread.c'):
-        p=base/'zephyr/kernel'/name
-        put(p,patch_usage_auto_enable(read(p)))
+    # Preserve the normal settings initialization order on both halves.
+    p=src/'main.c'
+    put(p,restore_startup_order(read(p)))
+    if role=='left':
+        p=src/'ble.c'
+        put(p,ble_startup_retry(read(p)))
     p=src/'behaviors/behavior_rgb_underglow.c'
     s=once(read(p),'#include "../corne_final_api.h"','#include "../corne_final_api.h"\n#include "../corne_v22.h"')
     s=once(s,'    if (binding->param1 == CORNE_V21_POLICY_TAG) {','''    if ((binding->param1&0xffff0000u)==CORNE_FLASH_TAG) {

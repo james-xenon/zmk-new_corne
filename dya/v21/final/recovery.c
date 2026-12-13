@@ -10,7 +10,6 @@
 #include <zephyr/sys/reboot.h>
 #include <zephyr/random/random.h>
 #include <zephyr/device.h>
-#include <zephyr/init.h>
 #include <zephyr/fs/nvs.h>
 #include <zephyr/storage/flash_map.h>
 #include <zephyr/bluetooth/conn.h>
@@ -49,16 +48,16 @@ static int read_boot_record(const char *name,size_t len,settings_read_cb cb,void
     }
     return 0;
 }
-/* Run before ZMK application/BLE initialization. Do not erase while a
- * settings writer, HID or BLE connection can repopulate the old state.
- * The actual settings backend must cover exactly the storage partition;
- * never derive the erase region from an RPC argument or raw address. */
-static int factory_boot_clear(void){
-    int rc=settings_subsys_init();if(rc){boot_erase_error=rc;return 0;}
+/* Called from ZMK main after its normal settings_subsys_init() and
+ * before settings_load(), whose commit callbacks start advertising.
+ * No new SYS_INIT, no second backend initialization.
+ * Validate exactly storage_partition before erasing. */
+void corne_factory_before_settings_load(void){
+    int rc;
     struct reset_record r={0};
     rc=settings_load_subtree_direct("corne_factory2",read_boot_record,&r);
-    if(rc){boot_erase_error=rc;return 0;}
-    if(!valid_record(&r)||!(r.flags&RESET_ERASE))return 0;
+    if(rc){boot_erase_error=rc;return;}
+    if(!valid_record(&r)||!(r.flags&RESET_ERASE))return;
 #if IS_ENABLED(CONFIG_SETTINGS_NVS)
     void *storage=NULL;const struct flash_area *fa=NULL;
     rc=settings_storage_get(&storage);
@@ -78,9 +77,8 @@ static int factory_boot_clear(void){
     /* No repeated boot loop on a failed clear. Report the error and let
      * the user use the original settings_reset UF2 if storage is damaged. */
     boot_erase_error=rc?rc:-EIO;
-    return 0;
+    return;
 }
-SYS_INIT(factory_boot_clear, APPLICATION, 0);
 static int commit(struct reset_record r){
     int rc=settings_save_one(reset_key,&r,sizeof(r));if(!rc){record=r;atomic_set(&pending,!!(r.flags&RESET_PENDING));}return rc;
 }
@@ -129,7 +127,7 @@ void corne_recovery_remote_keys(const uint8_t *data){
 void corne_recovery_peer_lost(void){
     k_spinlock_key_t k=k_spin_lock(&chord_lock);remote_down=0;chord=(struct corne_chord){.down=local_down,.since=-1};gesture_requested=false;k_spin_unlock(&chord_lock,k);
 }
-void corne_recovery_peer_ready(void){if(!boot_erase_error&&atomic_get(&ready)&&corne_recovery_pending())k_sem_give(&recovery_sem);}
+void corne_recovery_peer_ready(void){/* Explicit user resume only. */}
 /* This path is used by physical recovery and Studio. No mutation of
  * bindings in a key listener; the dedicated worker starts after release. */
 static int start_locked(void){
@@ -150,8 +148,8 @@ int corne_recovery_start(int32_t *v){
     k_mutex_lock(&recovery_mutex,K_FOREVER);int rc=start_locked();k_mutex_unlock(&recovery_mutex);
     if(!rc)k_sem_give(&recovery_sem);corne_recovery_status(v);return rc;
 }
-int corne_recovery_resume(void){if(boot_erase_error)return boot_erase_error;if(!corne_recovery_pending())return -ENOENT;if(!all_released())return -EBUSY;k_sem_give(&recovery_sem);return 0;}
-void corne_recovery_boot_ready(void){atomic_set(&ready,1);if(boot_erase_error){result(boot_erase_error);return;}if(corne_recovery_pending())k_sem_give(&recovery_sem);}
+int corne_recovery_resume(void){if(boot_erase_error)return boot_erase_error;if(!corne_recovery_pending())return -ENOENT;if(!corne_split_peer_connected())return -ENOTCONN;if(!all_released())return -EBUSY;k_sem_give(&recovery_sem);return 0;}
+void corne_recovery_boot_ready(void){atomic_set(&ready,1);if(boot_erase_error)result(boot_erase_error);}
 static int send_reset(uint32_t id){
     struct zmk_behavior_binding b={.behavior_dev=DEVICE_DT_NAME(DT_NODELABEL(rgb_ug)),.param1=CORNE_RECOVERY_TAG,.param2=id};
     struct zmk_behavior_binding_event ev={.position=0,.timestamp=k_uptime_get()};

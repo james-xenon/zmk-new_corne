@@ -75,7 +75,7 @@ void corne_resources_heap(int32_t *v){
     if(v[3]){v[0]=bound(allocated);v[1]=bound(free);v[2]=bound(peak);}
 #endif
 }
-#if IS_ENABLED(CONFIG_SCHED_THREAD_USAGE_ALL)
+#if IS_ENABLED(CONFIG_THREAD_RUNTIME_STATS) && IS_ENABLED(CONFIG_SCHED_THREAD_USAGE_ALL)
 K_MUTEX_DEFINE(cpu_lock);
 static bool cpu_on;
 static uint64_t cpu_previous;
@@ -99,7 +99,7 @@ static void cpu_expire(struct k_work *work){
  * This is approximate CPU occupancy, not current or radio power. */
 void corne_resources_cpu(unsigned mode,int32_t *v){
     v[0]=-ENOTSUP;v[1]=-1;v[2]=0;v[3]=0;
-#if IS_ENABLED(CONFIG_SCHED_THREAD_USAGE_ALL)
+#if IS_ENABLED(CONFIG_THREAD_RUNTIME_STATS) && IS_ENABLED(CONFIG_SCHED_THREAD_USAGE_ALL)
     if(k_mutex_lock(&cpu_lock,K_NO_WAIT)){v[0]=-EBUSY;return;}
     int64_t now=k_uptime_get();
     if(mode==1){

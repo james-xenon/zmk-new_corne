@@ -172,7 +172,7 @@ K_MSGQ_DEFINE(zmk_split_central_split_run_msgq, sizeof(struct central_cmd_wrappe
     assert '#include <zmk/matrix.h>' in (ROOT/'dya/v21/extended/static_records.c').read_text()
     recovery=(SRC/'recovery.c').read_text();assert 'K_WORK_DELAYABLE_DEFINE' not in recovery and 'K_TIMER_DEFINE' not in recovery
     assert recovery.index('right_phase(r.id,0,RESET_RIGHT)')<recovery.index('right_phase(r.id,FACTORY_COMMIT,RESET_ERASE)')<recovery.index('advance(RESET_LEFT|RESET_ERASE|RESET_DONE)')
-    assert 'SYS_INIT(factory_boot_clear, APPLICATION, 0)' in recovery
+    assert 'void corne_factory_before_settings_load(void)' in recovery and 'SYS_INIT(' not in recovery
     assert 'FIXED_PARTITION_ID(storage_partition)' in recovery and 'nvs_clear(fs)' in recovery
     assert 'settings_delete' not in recovery and 'sys_reboot' in recovery
     print('source guards: exact port anchors, no chord timer, right-before-left durable reset ordering, compile correction and additive RPCs')

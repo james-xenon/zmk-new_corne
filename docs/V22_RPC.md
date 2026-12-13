@@ -13,7 +13,7 @@ RPC 36, or RPC 8 with index 262143, starts full destructive reset; 37 status,
 38 resume pending. Response/status: [id, flags, last_errno, running, schema].
 Schema 2. Flags: PENDING=1, RIGHT_PREPARED=2, LEFT_ARMED=4, DONE_ARMED=8,
 ERASE_ON_BOOT=16. DONE_ARMED is not confirmation that power-cycled flash
-was cleared. An incomplete operation remains pending where possible.
+was cleared. An incomplete operation remains pending where possible. Resume explicitly via op38 or the physical recovery chord; no automatic replay on normal boot or split reconnect.
 Warn explicitly that bonds are cleared and transport will disconnect.
 A physical chord requires both halves linked and all six thumbs only.
 Do not enable retry loops in Studio after the reset-induced disconnect.
@@ -35,7 +35,7 @@ Sum of independent peaks is not a simultaneous global peak.
 index 4: offset 0 read/renew CPU measurement, offset 1 stop.
 [errno, busy_permille, sample_interval_ms, lease_active]. First reading
 returns -EAGAIN; sample again after >=100 ms, preferably around 1 s.
-A 15 s lease expires automatically. Do not poll while disconnected.
+A 15 s lease expires automatically when supported. V22 BLE recovery build deliberately disables scheduler runtime instrumentation; CPU reads return -ENOTSUP. Other resource pages are unchanged. Do not poll while disconnected.
 Right equivalents through op22/23 peer read pages:
 51 memory, 52 uptime, 53 heaps, 54 NVS start, 55 cached NVS,
 56 CPU start/read/renew, 57 CPU stop. Existing stack and queue pages intact.
