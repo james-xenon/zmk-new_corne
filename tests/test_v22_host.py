@@ -7,7 +7,7 @@ ROOT=Path(__file__).resolve().parents[1]
 SRC=ROOT/'dya/v21/v22'
 sys.path.insert(0,str(ROOT/'scripts'))
 from install_v21_extended import extend_widget
-from install_v22 import flash_widget,factory_commit_hook,stable_runtime_ids
+from install_v22 import flash_widget
 from install_v21 import runtime_keymap
 
 def fragment(path):
@@ -22,39 +22,39 @@ FACTORY_STUB=r"""
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
-typedef ssize_t (*settings_read_cb)(void *,void *,size_t);
 #define IS_ENABLED(x) 1
 #define SYS_REBOOT_COLD 0
 #define FIXED_PARTITION_ID(x) 9
+#define K_FOREVER 0
+struct k_mutex {int locked;};
+struct k_mutex settings_lock;
+static int k_mutex_lock(struct k_mutex *m,int t){assert(!m->locked);m->locked=1;return 0;}
+static int k_mutex_unlock(struct k_mutex *m){assert(m->locked);m->locked=0;return 0;}
 struct nvs_fs {bool ready;void *flash_device;size_t offset,sector_size,sector_count;};
 struct flash_area {void *fa_dev;size_t fa_off,fa_size;};
 static struct nvs_fs fs={true,(void*)1,0xec000,4096,8};
 static struct flash_area area={(void*)1,0xec000,32768};
-static int erase,boots,fail,open_error;
-static int settings_storage_get(void **p){*p=&fs;return 0;}
+static int erase,boots,fail,open_error,storage_error;
+static int settings_storage_get(void **p){assert(settings_lock.locked);*p=&fs;return storage_error;}
 static int flash_area_open(int id,const struct flash_area **p){assert(id==9);*p=&area;return open_error;}
 static void flash_area_close(const struct flash_area *p){assert(p==&area);}
-static int nvs_clear(struct nvs_fs *p){assert(p==&fs);erase++;return fail;}
-static void sys_reboot(int mode){boots++;}
-static int boot_erase_error;
+static int nvs_clear(struct nvs_fs *p){assert(p==&fs&&settings_lock.locked);erase++;return fail;}
+static void sys_reboot(int mode){assert(settings_lock.locked);boots++;}
 """
 FACTORY_TEST=r"""
 int main(void){
-    corne_factory_before_settings_commit();assert(!erase&&!boots);
-    record=(struct reset_record){2,123,26};
-    corne_factory_before_settings_commit();assert(!erase); /* only first boot pass */
-    record=(struct reset_record){1,123,16};factory_clear_loaded_record();assert(!erase);
-    record=(struct reset_record){2,123,3};factory_clear_loaded_record();assert(!erase);
-    record.flags=16;factory_clear_loaded_record();assert(!erase);
-    record.flags=26;record.id=0;factory_clear_loaded_record();assert(!erase);record.id=123;
-    fs.offset=0;factory_clear_loaded_record();assert(!erase&&boot_erase_error==-EINVAL);fs.offset=0xec000;
-    fs.sector_count=7;factory_clear_loaded_record();assert(!erase&&boot_erase_error==-EINVAL);fs.sector_count=8;
-    fs.flash_device=(void*)2;factory_clear_loaded_record();assert(!erase);fs.flash_device=(void*)1;
-    fs.ready=false;factory_clear_loaded_record();assert(!erase);fs.ready=true;
-    open_error=-EIO;factory_clear_loaded_record();assert(!erase&&boot_erase_error==-EIO);open_error=0;
-    fail=-EIO;factory_clear_loaded_record();assert(erase==1&&!boots&&boot_erase_error==-EIO);fail=0;
-    factory_clear_loaded_record();assert(erase==2&&boots==1);
-    puts("Factory boot erase: one normal load, validated marker and partition, errors and success OK");
+    /* Merely validating a partition must never write or reboot. */
+    assert(factory_erase(false)==0&&!erase&&!boots&&!settings_lock.locked);
+    fs.offset=0;assert(factory_erase(true)==-EINVAL&&!erase);fs.offset=0xec000;
+    fs.sector_count=7;assert(factory_erase(true)==-EINVAL&&!erase);fs.sector_count=8;
+    fs.flash_device=(void*)2;assert(factory_erase(true)==-EINVAL&&!erase);fs.flash_device=(void*)1;
+    fs.ready=false;assert(factory_erase(true)==-EINVAL&&!erase);fs.ready=true;
+    storage_error=-ENODEV;assert(factory_erase(true)==-ENODEV&&!erase);storage_error=0;
+    open_error=-EIO;assert(factory_erase(true)==-EIO&&!erase);open_error=0;
+    fail=-EIO;assert(factory_erase(true)==-EIO&&erase==1&&!boots&&!settings_lock.locked);fail=0;
+    /* On real hardware reboot does not return. The adapter records it. */
+    assert(factory_erase(true)==-EIO&&erase==2&&boots==1&&!settings_lock.locked);
+    puts("Explicit factory erase: preflight, exact partition guards, serialized writes and reboot only after successful erase OK");
 }
 """
 HT_STUB=r"""
@@ -147,94 +147,25 @@ int main(void){
 }
 """
 def test_ble_startup():
-    # These are the exact integration anchors of Zephyr 3.5.
-    store="""int settings_load(void)
-{
-    return settings_load_subtree(NULL);
-}
-int settings_load_subtree(const char *subtree)
-{
-    int rc;
-    k_mutex_lock(&settings_lock, K_FOREVER);
-    SYS_SLIST_FOR_EACH_CONTAINER(&settings_load_srcs, cs, cs_next) {
-        cs->cs_itf->csi_load(cs, &arg);
-    }
-\trc = settings_commit_subtree(subtree);
-    k_mutex_unlock(&settings_lock);
-    return rc;
-}"""
-    patched=factory_commit_hook(store)
-    assert patched.count('csi_load(cs, &arg)')==1
-    assert patched.index('csi_load(cs, &arg)')<patched.index('corne_factory_before_settings_commit();')<patched.index('rc = settings_commit_subtree(subtree)')
-    assert 'if (subtree == NULL)' in patched
-    # Verify exact pinned ZMK commit transformation; run compiled C adapter.
-    native="""static int behavior_handle_commit(void) {
-    STRUCT_SECTION_FOREACH(zmk_behavior_local_id_map, item) {
-        if (item->local_id != 0) {
-            continue;
-        }
-        if (!item->device || !item->device->name || !device_is_ready(item->device)) {
-            continue;
-        }
-        item->local_id = ++largest_local_id;
-        save_id(item);
-    }
-    return 0;
-}"""
-    code=stable_runtime_ids(native)
-    adapter=r"""
-#include <assert.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <string.h>
-#include <stdio.h>
-typedef uint16_t zmk_behavior_local_id_t;
-struct device {const char *name;};
-struct mapping {const struct device *device;uint16_t local_id;};
-static struct device dev[36];
-static struct mapping rows[36];
-static unsigned count,writes;
-static uint16_t largest_local_id;
-#define STRUCT_SECTION_FOREACH(type,it) for(struct mapping *it=rows;it<rows+count;it++)
-static bool device_is_ready(const struct device *d){return d!=NULL;}
-static void save_id(struct mapping *m){assert(m->local_id);writes++;}
-static char names[32][16];
-static void setup(void){
-    memset(rows,0,sizeof(rows));count=35;writes=0;largest_local_id=7;
-    dev[0].name="kp";dev[1].name="mo";dev[2].name="macro";
-    for(unsigned i=0;i<32;i++){snprintf(names[i],sizeof(names[i]),"corneht%u",i);dev[3+i].name=names[i];}
-    for(unsigned i=0;i<count;i++)rows[i].device=&dev[i];
-    rows[0].local_id=7;
-}
-"""
-    cases=r"""
-int main(void){
-    setup();assert(!behavior_handle_commit());
-    assert(writes==2&&rows[0].local_id==7&&rows[1].local_id==8&&rows[2].local_id==9);
-    for(unsigned i=0;i<32;i++)assert(rows[3+i].local_id==0xf100+i);
-    assert(!behavior_handle_commit()&&writes==2);
-    setup();rows[3].local_id=5;assert(!behavior_handle_commit()&&rows[3].local_id==5);
-    setup();rows[1].local_id=0xf100;largest_local_id=0xf100;
-    assert(!behavior_handle_commit()&&rows[3].local_id!=0xf100&&writes==2);
-    setup();largest_local_id=0xf0ff;
-    assert(!behavior_handle_commit()&&rows[1].local_id==0xf120);
-    assert(!corne_runtime_fixed_id("corneht32")&&!corne_runtime_fixed_id("corneht01")&&!corne_runtime_fixed_id("corneht0x")&&!corne_runtime_fixed_id("corneht")&&!corne_runtime_fixed_id(NULL));
-    puts("Behavior IDs: 32 stable slots, no new startup flash writes, preserved existing IDs, collision handling OK");
-}
-"""
-    compile_run('v22-startup-ids',adapter+code+cases)
-    for transform,original in ((factory_commit_hook,store),(stable_runtime_ids,native)):
-        try:transform(transform(original))
-        except RuntimeError:pass
-        else:raise AssertionError('duplicate installation accepted')
     installer=(ROOT/'scripts/install_v22.py').read_text()
-    assert "p=src/'ble.c'" not in installer and "p=src/'main.c'" not in installer
+    for forbidden in ("p=src/'ble.c'", "p=src/'main.c'", "p=src/'behavior.c'",
+                      "settings_store.c", "patch_usage_auto_enable", "factory_commit_hook"):
+        assert forbidden not in installer,forbidden
+    conf=(ROOT/'config/eyelash_corne.conf').read_text().splitlines()
+    assert 'CONFIG_ZMK_DISPLAY=y' in conf
+    assert 'CONFIG_THREAD_RUNTIME_STATS=n' in conf
+    assert 'CONFIG_SYS_HEAP_RUNTIME_STATS=n' in conf
+    assert 'CONFIG_WS2812_WIDGET_SHOW_BATTERY_ON_START=n' in conf
     recovery=(ROOT/'dya/v21/final/recovery.c').read_text()
     assert 'SYS_INIT(' not in recovery and 'settings_load_subtree_direct(' not in recovery
-    ready=recovery[recovery.index('void corne_recovery_peer_ready'):recovery.index('static int send_reset')]
-    assert 'k_sem_give' not in ready.split('/* This path')[0]
-    assert 'k_sem_give' not in ready[ready.index('void corne_recovery_boot_ready'):]
-    print('Normal startup: no extra settings scan, no BLE source rewrite, no automatic pending-reset replay')
+    assert 'factory_before_settings' not in recovery
+    assert 'BT_CONN_CB_DEFINE' not in recovery
+    assert '"corne_factory_safe/state"' in recovery
+    assert recovery.count('factory_erase(true)')==2
+    assert 'advance(RESET_LEFT|RESET_ERASE|RESET_DONE)' not in recovery
+    for match in re.finditer(r'void corne_recovery_boot_ready\(void\)\{([^}]+)\}',recovery):
+        assert match.group(1).strip()=='atomic_set(&ready,1);'
+    print('Native startup: no V22 core loader/advertising patches, no boot erase, no automatic reconnect erase, original display and RGB defaults, instrumentation off')
 
 def test_post_build_verifier():
     import tempfile
@@ -283,9 +214,8 @@ def main():
     test_ble_startup()
     test_post_build_verifier()
     r=(ROOT/'dya/v21/final/recovery.c').read_text()
-    constants=r[r.index('#define RESET_PENDING'):r.index('static struct reset_record record=')]
-    boot=r[r.index('static bool valid_record'):r.index('static int commit(')]
-    compile_run('v22-factory',FACTORY_STUB+constants+'\nstatic struct reset_record record;\n'+boot+FACTORY_TEST)
+    erase_fn=r[r.index('extern struct k_mutex settings_lock;'):r.index('static int commit(')]
+    compile_run('v22-factory',FACTORY_STUB+erase_fn+FACTORY_TEST)
     devices=''.join(f'static const struct behavior_hold_tap_config cfg{i}={{.hold_behavior_dev="none",.tap_behavior_dev="none",.tapping_term_ms=200}};\nstatic const struct device corneht{i}={{"corneht{i}",&cfg{i}}};\n' for i in range(32))
     compile_run('v22-ht',STUB+HT_STUB+devices+fragment(SRC/'runtime_ht.inc')+HT_TEST)
     compile_run('v22-flash',STUB+WIDGET_ADAPTER+body('widget_style.inc')+FLASH_STUB+fragment(SRC/'flash_profiles.inc')+FLASH_TEST)

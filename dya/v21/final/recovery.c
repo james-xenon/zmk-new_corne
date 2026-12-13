@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT. Coordinated factory restore, separate from section resets. The worker
  * sleeps on a semaphore; no periodic polling when no recovery is pending.
- * Both controllers arm an NVS-only erase before reboot; old scoped reset
- * records are not interpreted as factory requests. */
+ * Factory erase is reachable only from an explicitly requested worker.
+ * Normal boot never scans, erases or replays old recovery records. */
 #include <errno.h>
 #include <string.h>
 #include <zephyr/kernel.h>
@@ -12,7 +12,6 @@
 #include <zephyr/device.h>
 #include <zephyr/fs/nvs.h>
 #include <zephyr/storage/flash_map.h>
-#include <zephyr/bluetooth/conn.h>
 #include <zmk/corne_v18_limits.h>
 #include "corne_v21.h"
 #include "corne_final_api.h"
@@ -34,23 +33,23 @@ static int32_t last_error;
 static atomic_t running,ready,pending;
 K_MUTEX_DEFINE(recovery_mutex);
 K_SEM_DEFINE(recovery_sem,0,1);
-static const char reset_key[]="corne_factory2/state";
-static int boot_erase_error;
+/* New namespace deliberately ignores old V22 interrupted erase markers. */
+static const char reset_key[]="corne_factory_safe/state";
 static bool valid_record(const struct reset_record *r){
     return r->schema==FACTORY_SCHEMA && r->id && r->id<=FACTORY_ID_MASK &&
            !(r->flags&~31u) &&
            (!(r->flags&RESET_ERASE)||((r->flags&(RESET_RIGHT|RESET_DONE))==(RESET_RIGHT|RESET_DONE)));
 }
-/* The existing settings_load() pass populates record through load().
- * Called once before its full-tree commit, with settings_lock held.
- * Normal boots perform no extra NVS scan or write. In particular, never
- * clear settings from a BLE callback or after advertising has started.
- * An absent/invalid marker is simply the normal boot path. */
-static void factory_clear_loaded_record(void){
-    if(!valid_record(&record)||!(record.flags&RESET_ERASE))return;
-    int rc;
+/* Only the existing settings partition may be cleared. Serialize with
+ * all Zephyr settings writers, and reboot before releasing the lock
+ * after success. No NVS operation is performed as part of startup. */
+extern struct k_mutex settings_lock;
+static int factory_erase(bool execute){
 #if IS_ENABLED(CONFIG_SETTINGS_NVS)
-    void *storage=NULL;const struct flash_area *fa=NULL;
+    void *storage=NULL;
+    const struct flash_area *fa=NULL;
+    int rc=k_mutex_lock(&settings_lock,K_FOREVER);
+    if(rc)return rc;
     rc=settings_storage_get(&storage);
     if(!rc)rc=flash_area_open(FIXED_PARTITION_ID(storage_partition),&fa);
     if(!rc){
@@ -58,22 +57,20 @@ static void factory_clear_loaded_record(void){
         if(!fs||!fs->ready||fs->flash_device!=fa->fa_dev||
            fs->offset!=fa->fa_off||(size_t)fs->sector_size*fs->sector_count!=fa->fa_size)
             rc=-EINVAL;
-        else rc=nvs_clear(fs);
+        else if(execute)rc=nvs_clear(fs);
         flash_area_close(fa);
     }
+    if(!rc&&execute){
+        /* sys_reboot does not return on the target. Keep writers excluded
+         * until the controller has reset. */
+        sys_reboot(SYS_REBOOT_COLD);
+        rc=-EIO;
+    }
+    k_mutex_unlock(&settings_lock);
+    return rc;
 #else
-    rc=-ENOTSUP;
+    ARG_UNUSED(execute);return -ENOTSUP;
 #endif
-    if(!rc)sys_reboot(SYS_REBOOT_COLD);
-    /* If erase fails, do not reboot indefinitely or prevent normal BLE
-     * startup. Report the error; use the normal Settings Reset UF2. */
-    boot_erase_error=rc?rc:-EIO;
-}
-void corne_factory_before_settings_commit(void){
-    static bool checked;
-    if(checked)return;
-    checked=true;
-    factory_clear_loaded_record();
 }
 static int commit(struct reset_record r){
     int rc=settings_save_one(reset_key,&r,sizeof(r));if(!rc){record=r;atomic_set(&pending,!!(r.flags&RESET_PENDING));}return rc;
@@ -83,7 +80,7 @@ static int load(const char *name,size_t len,settings_read_cb cb,void *arg){
     if(!strcmp(name,"state")&&len==sizeof(r)&&cb(arg,&r,sizeof(r))==(ssize_t)sizeof(r)&&valid_record(&r)){record=r;atomic_set(&pending,!!(r.flags&RESET_PENDING));}
     return 0;
 }
-SETTINGS_STATIC_HANDLER_DEFINE(corne_factory_v22,"corne_factory2",NULL,load,NULL,NULL);
+SETTINGS_STATIC_HANDLER_DEFINE(corne_factory_safe,"corne_factory_safe",NULL,load,NULL,NULL);
 static int advance(unsigned bits){k_mutex_lock(&recovery_mutex,K_FOREVER);struct reset_record r=record;r.flags|=bits;if(bits&RESET_DONE)r.flags&=~RESET_PENDING;int rc=commit(r);k_mutex_unlock(&recovery_mutex);return rc;}
 static void result(int rc){k_mutex_lock(&recovery_mutex,K_FOREVER);last_error=rc;k_mutex_unlock(&recovery_mutex);}
 void corne_recovery_peer_status(int32_t *v){
@@ -127,7 +124,6 @@ void corne_recovery_peer_ready(void){/* Explicit user resume only. */}
 /* This path is used by physical recovery and Studio. No mutation of
  * bindings in a key listener; the dedicated worker starts after release. */
 static int start_locked(void){
-    if(boot_erase_error)return boot_erase_error;
     if(record.flags&RESET_PENDING)return 0;
     if(!corne_split_peer_connected())return -ENOTCONN;
     if(!all_released()||corne_activity_sleep_transition())return -EBUSY;
@@ -144,8 +140,8 @@ int corne_recovery_start(int32_t *v){
     k_mutex_lock(&recovery_mutex,K_FOREVER);int rc=start_locked();k_mutex_unlock(&recovery_mutex);
     if(!rc)k_sem_give(&recovery_sem);corne_recovery_status(v);return rc;
 }
-int corne_recovery_resume(void){if(boot_erase_error)return boot_erase_error;if(!corne_recovery_pending())return -ENOENT;if(!corne_split_peer_connected())return -ENOTCONN;if(!all_released())return -EBUSY;k_sem_give(&recovery_sem);return 0;}
-void corne_recovery_boot_ready(void){atomic_set(&ready,1);if(boot_erase_error)result(boot_erase_error);}
+int corne_recovery_resume(void){if(!corne_recovery_pending())return -ENOENT;if(!corne_split_peer_connected())return -ENOTCONN;if(!all_released())return -EBUSY;k_sem_give(&recovery_sem);return 0;}
+void corne_recovery_boot_ready(void){atomic_set(&ready,1);}
 static int send_reset(uint32_t id){
     struct zmk_behavior_binding b={.behavior_dev=DEVICE_DT_NAME(DT_NODELABEL(rgb_ug)),.param1=CORNE_RECOVERY_TAG,.param2=id};
     struct zmk_behavior_binding_event ev={.position=0,.timestamp=k_uptime_get()};
@@ -176,11 +172,12 @@ static void recovery_thread(void *a,void *b,void *c){
         /* Let the last release finish normal layer/HID processing. */
         if(gesture)k_sleep(K_MSEC(50));
         if(gesture){k_mutex_lock(&recovery_mutex,K_FOREVER);int rc=start_locked();k_mutex_unlock(&recovery_mutex);if(rc){result(rc);continue;}}
-        if(boot_erase_error||!corne_recovery_pending())continue;
+        if(!corne_recovery_pending())continue;
         atomic_set(&running,1);
         k_mutex_lock(&recovery_mutex,K_FOREVER);struct reset_record r=record;k_mutex_unlock(&recovery_mutex);
         int rc=0;
         if(!all_released()||corne_activity_sleep_transition())rc=-EBUSY;
+        if(!rc)rc=factory_erase(false);
         if(!rc&&!(r.flags&RESET_RIGHT)){
             rc=right_phase(r.id,0,RESET_RIGHT);
             if(!rc)rc=advance(RESET_RIGHT);
@@ -189,50 +186,38 @@ static void recovery_thread(void *a,void *b,void *c){
         /* The right acknowledges a durable erase marker, not a list of
          * settings that were reset. Only then arm our own boot erase. */
         if(!rc)rc=right_phase(r.id,FACTORY_COMMIT,RESET_ERASE);
-        if(!rc)rc=advance(RESET_LEFT|RESET_ERASE|RESET_DONE);
-        result(rc);atomic_clear(&running);
+        if(!rc)rc=advance(RESET_LEFT);
         if(!rc){
-            /* Old radio bonds still work until reboot. The right also
-             * reboots on split disconnect if the GO packet is lost. */
-            (void)send_reset(r.id|FACTORY_GO);
-            k_sleep(K_MSEC(350));sys_reboot(SYS_REBOOT_COLD);
+            rc=send_reset(r.id|FACTORY_GO);
+            if(!rc){
+                k_sleep(K_MSEC(350));
+                rc=factory_erase(true);
+            }
         }
+        result(rc);atomic_clear(&running);
     }
 }
 #else
 /* Right: arm only a validated request received on the split channel.
  * Persist before acknowledging. Do not write flash in the GATT RX thread. */
-static atomic_t incoming_command,erase_armed,go_requested;
+static atomic_t incoming_command,erase_armed;
 static void receive_work(struct k_work *w){ARG_UNUSED(w);k_sem_give(&recovery_sem);}
 K_WORK_DEFINE(recovery_receive_work,receive_work);
 int corne_recovery_receive(uint32_t command){
     uint32_t id=command&FACTORY_ID_MASK,phase=command&~FACTORY_ID_MASK;
     if(!id||phase==(3u<<30))return -EINVAL;
-    if(!atomic_get(&ready)||boot_erase_error)return -EAGAIN;
+    if(!atomic_get(&ready))return -EAGAIN;
     if(!atomic_cas(&running,0,1))return -EBUSY;
     atomic_set(&incoming_command,(atomic_val_t)command);
     int rc=k_work_submit(&recovery_receive_work);
     if(rc<0)atomic_clear(&running);
     return rc<0?rc:0;
 }
-static void factory_disconnected(struct bt_conn *conn,uint8_t reason){
-    ARG_UNUSED(conn);ARG_UNUSED(reason);
-    if(atomic_get(&erase_armed)){
-        atomic_set(&go_requested,1);k_sem_give(&recovery_sem);
-    }
-}
-BT_CONN_CB_DEFINE(corne_factory_conn)={.disconnected=factory_disconnected};
-void corne_recovery_boot_ready(void){
-    atomic_set(&ready,1);
-    if(boot_erase_error)result(boot_erase_error);
-}
+void corne_recovery_boot_ready(void){atomic_set(&ready,1);}
 static void recovery_thread(void *a,void *b,void *c){
     ARG_UNUSED(a);ARG_UNUSED(b);ARG_UNUSED(c);
     for(;;){
         k_sem_take(&recovery_sem,K_FOREVER);
-        if(atomic_get(&go_requested)&&atomic_get(&erase_armed)){
-            sys_reboot(SYS_REBOOT_COLD);continue;
-        }
         if(!atomic_get(&running))continue;
         uint32_t cmd=(uint32_t)atomic_get(&incoming_command);
         uint32_t id=cmd&FACTORY_ID_MASK,phase=cmd&~FACTORY_ID_MASK;
@@ -245,17 +230,21 @@ static void recovery_thread(void *a,void *b,void *c){
             }
         }else if(record.id!=id||!(record.flags&RESET_RIGHT))rc=-EINVAL;
         else if(phase==FACTORY_COMMIT){
-            if(!(record.flags&RESET_ERASE)){
+            rc=factory_erase(false);
+            if(!rc&&!(record.flags&RESET_ERASE)){
                 struct reset_record r=record;r.flags|=RESET_ERASE|RESET_DONE;
                 rc=commit(r);
             }
             if(!rc)atomic_set(&erase_armed,1);
         }else if(phase==FACTORY_GO){
-            if(!(record.flags&RESET_ERASE))rc=-EINVAL;else go=true;
+            if(!(record.flags&RESET_ERASE)||!atomic_get(&erase_armed))rc=-EINVAL;else go=true;
         }
         k_mutex_unlock(&recovery_mutex);
         result(rc);atomic_clear(&running);
-        if(go||atomic_get(&go_requested))sys_reboot(SYS_REBOOT_COLD);
+        if(go){
+            atomic_clear(&erase_armed);
+            result(factory_erase(true));
+        }
     }
 }
 

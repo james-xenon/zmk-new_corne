@@ -293,14 +293,20 @@ jobs:
             echo "ERROR: retired sequential battery indication still present." >&2
             exit 1
           fi
-          # Restore the stock nice!view display on both normal builds.
+          # Preserve the requested physical nice!view display and its stock UI.
           for symbol in SHIELD_NICE_VIEW ZMK_DISPLAY DISPLAY LVGL; do
             grep -Fqx "CONFIG_${symbol}=y" "$config_file"
           done
-          # The separate PWM backlight remains disabled.
+          # No unused backlight or optional runtime instrumentation.
           for symbol in ZMK_BACKLIGHT LED_PWM; do
             if grep -Fqx "CONFIG_${symbol}=y" "$config_file"; then
               echo "ERROR: unused subsystem ${symbol} is enabled." >&2
+              exit 1
+            fi
+          done
+          for symbol in THREAD_RUNTIME_STATS SYS_HEAP_RUNTIME_STATS; do
+            if grep -Fqx "CONFIG_${symbol}=y" "$config_file"; then
+              echo "ERROR: optional runtime instrumentation ${symbol} is enabled." >&2
               exit 1
             fi
           done

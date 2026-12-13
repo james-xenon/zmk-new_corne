@@ -12,8 +12,14 @@ otherwise documented. No automatic repeated writes.
 RPC 36, or RPC 8 with index 262143, starts full destructive reset; 37 status,
 38 resume pending. Response/status: [id, flags, last_errno, running, schema].
 Schema 2. Flags: PENDING=1, RIGHT_PREPARED=2, LEFT_ARMED=4, DONE_ARMED=8,
-ERASE_ON_BOOT=16. DONE_ARMED is not confirmation that power-cycled flash
-was cleared. An incomplete operation remains pending where possible. Resume explicitly via op38 or the physical recovery chord; no automatic replay on normal boot or split reconnect.
+ERASE_ARMED=16. The right-hand marker means the partition was validated,
+not that flash was erased. This revision performs the erase only in the
+explicit reset worker, serialized with settings writers; neither ordinary
+boot nor a split disconnect executes an erase. Old V22 recovery records
+are ignored. If delivery/erasure fails, the distributed reset can remain
+incomplete; the original Settings Reset UF2 procedure remains the fallback.
+Resume explicitly using op38 or the physical chord where a transaction
+remains pending.
 Warn explicitly that bonds are cleared and transport will disconnect.
 A physical chord requires both halves linked and all six thumbs only.
 Do not enable retry loops in Studio after the reset-induced disconnect.
@@ -35,14 +41,20 @@ Sum of independent peaks is not a simultaneous global peak.
 index 4: offset 0 read/renew CPU measurement, offset 1 stop.
 [errno, busy_permille, sample_interval_ms, lease_active]. First reading
 returns -EAGAIN; sample again after >=100 ms, preferably around 1 s.
-A 15 s lease expires automatically when supported. V22 BLE recovery build deliberately disables scheduler runtime instrumentation; CPU reads return -ENOTSUP. Other resource pages are unchanged. Do not poll while disconnected.
+A 15 s lease expires automatically when supported. The boot-safe build
+disables scheduler and heap runtime instrumentation: CPU returns -ENOTSUP
+and heap returns [-1,-1,-1,0]. RAM, Flash, uptime, NVS and existing stack/queue
+pages remain available. NVS scans are serialized with the settings backend.
+Do not poll while disconnected.
 Right equivalents through op22/23 peer read pages:
 51 memory, 52 uptime, 53 heaps, 54 NVS start, 55 cached NVS,
 56 CPU start/read/renew, 57 CPU stop. Existing stack and queue pages intact.
 
 ## Independent Hold-Tap
 
-New slots use deterministic local IDs 0xf100..0xf11f unless an existing persisted ID is loaded. Always use the ID returned by op41; never infer it from the slot index. Native behavior IDs are unchanged.
+Use the native ZMK settings-table behavior ID allocator; no custom
+reserved-ID patch. Always use the ID returned by op41. Existing persisted
+IDs are retained by ZMK; fresh settings may allocate different IDs.
 41(index=slot 0..31) reads values
 [allocated, hold_target_index, tap_target_index, tapping_term_ms,
 quick_tap_ms, require_prior_idle_ms, flavor, flags, positions_low,positions_high].
@@ -92,14 +104,17 @@ readback alone.
 
 ## Suggested hardware checks
 1. CI four UF2 jobs pass. Compare linker RAM/Flash with previous build.
-2. Flash both V22 halves with a clean standard settings reset. Pair and test
-   typing, layers, macros, deep sleep/wake, battery readback.
+2. Flash the two normal V22 halves first, without erasing settings. Test
+   typing over USB and Bluetooth discovery, then both halves, layers,
+   macros, sleep/wake and battery. This revision preserves the original nice!view display and does not
+   enable startup battery indication. If a clean pairing is required,
+   use the standard settings-reset UF2 on both halves, then normal UF2s.
 3. Use new Studio to allocate two Hold-Tap slots with different timings,
    assign and exercise them; reboot and reread.
 4. Change flash profiles independently, check both halves, reboot and reread.
 5. Change RGB effect, color and speed on both; verify right generation and
    all preferences. Check ordinary RGB keys, reconnect, idle/wake.
-6. Enable diagnostics, sample, close Studio and verify lease expires.
+6. Check RAM/Flash/NVS/stack/queue diagnostics. CPU/heap runtime counters are disabled in this revision.
 7. Create intentional different RGB and keymap settings and at least one
    BT host bond. Test full reset from Studio and separately from six thumbs.
    Verify both halves restored, no old host bond works, new pairing works.

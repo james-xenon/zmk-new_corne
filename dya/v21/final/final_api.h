@@ -27,7 +27,6 @@ void corne_recovery_status(int32_t *v);
 int corne_recovery_resume(void);
 int corne_recovery_receive(uint32_t id);
 void corne_recovery_peer_status(int32_t *v);
-void corne_factory_before_settings_commit(void);
 void corne_recovery_boot_ready(void);
 void corne_recovery_local_key(uint32_t position,bool pressed);
 void corne_recovery_remote_keys(const uint8_t *data);

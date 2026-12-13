@@ -32,6 +32,8 @@ static void nvs_work_fn(struct k_work *work){
     ARG_UNUSED(work);
     int32_t v[4]={-ENOTSUP,-1,-1,-1};
 #if IS_ENABLED(CONFIG_SETTINGS_NVS)
+    extern struct k_mutex settings_lock;
+    k_mutex_lock(&settings_lock,K_FOREVER);
     void *storage=NULL;int rc=settings_storage_get(&storage);
     if(!rc&&storage){
         struct nvs_fs *fs=storage;
@@ -42,6 +44,7 @@ static void nvs_work_fn(struct k_work *work){
         v[2]=free<0?-1:bound(free);
         v[3]=bound(k_uptime_get()/1000);
     }else v[0]=rc?rc:-ENODEV;
+    k_mutex_unlock(&settings_lock);
 #endif
     k_spinlock_key_t k=k_spin_lock(&resource_lock);
     for(unsigned i=0;i<4;i++)nvs_result[i]=v[i];
