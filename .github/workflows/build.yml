@@ -21,7 +21,7 @@ jobs:
         run: |
           set -eu
           python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2'
-          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py tests/test_v18_host.py tests/test_v18_5_host.py tests/test_v20_host.py tests/test_v21_host.py tests/test_v21_3_host.py tests/test_v21_4_host.py tests/test_v21_5_host.py tests/test_v22_host.py tests/test_v22_settings_host.py; do
+          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py tests/test_v18_host.py tests/test_v18_5_host.py tests/test_v20_host.py tests/test_v21_host.py tests/test_v21_3_host.py tests/test_v21_4_host.py tests/test_v21_5_host.py tests/test_v22_host.py tests/test_v22_settings_host.py tests/test_v22_flash_package.py; do
             python3 "$test"
           done
 
@@ -581,7 +581,7 @@ jobs:
           git -C "$BASE_DIR/zephyr" diff --exit-code HEAD --ignore-submodules=all --
           test ! -e "$BASE_DIR/zmk/app/src/corne_final_recovery.c"
 
-      - name: Rename artifacts
+      - name: Package checked application for nice!nano UF2 0.6.0 or serial DFU
         shell: sh -e {0}
         env:
           BUILD_DIR: ${{ env.build_dir }}
@@ -589,8 +589,10 @@ jobs:
         run: |
           set -eu
           test -s "$BUILD_DIR/zephyr/zmk.uf2"
-          mkdir -p "$BUILD_DIR/artifacts"
-          cp "$BUILD_DIR/zephyr/zmk.uf2" "$BUILD_DIR/artifacts/$ARTIFACT_NAME.uf2"
+          test -s "$BUILD_DIR/zephyr/zmk.bin"
+          python3 "${GITHUB_WORKSPACE}/scripts/package_v22.py" \
+            --uf2 "$BUILD_DIR/zephyr/zmk.uf2" --bin "$BUILD_DIR/zephyr/zmk.bin" \
+            --output "$BUILD_DIR/artifacts" --name "$ARTIFACT_NAME" --commit "$GITHUB_SHA"
 
       - name: Archive (${{ env.display_name }})
         uses: actions/upload-artifact@v4
