@@ -41,23 +41,14 @@ static bool valid_record(const struct reset_record *r){
            !(r->flags&~31u) &&
            (!(r->flags&RESET_ERASE)||((r->flags&(RESET_RIGHT|RESET_DONE))==(RESET_RIGHT|RESET_DONE)));
 }
-static int read_boot_record(const char *name,size_t len,settings_read_cb cb,void *arg,void *param){
-    struct reset_record *r=param;
-    if(name&&!strcmp(name,"state")&&len==sizeof(*r)){
-        if(cb(arg,r,sizeof(*r))!=(ssize_t)sizeof(*r))memset(r,0,sizeof(*r));
-    }
-    return 0;
-}
-/* Called from ZMK main after its normal settings_subsys_init() and
- * before settings_load(), whose commit callbacks start advertising.
- * No new SYS_INIT, no second backend initialization.
- * Validate exactly storage_partition before erasing. */
-void corne_factory_before_settings_load(void){
+/* The existing settings_load() pass populates record through load().
+ * Called once before its full-tree commit, with settings_lock held.
+ * Normal boots perform no extra NVS scan or write. In particular, never
+ * clear settings from a BLE callback or after advertising has started.
+ * An absent/invalid marker is simply the normal boot path. */
+static void factory_clear_loaded_record(void){
+    if(!valid_record(&record)||!(record.flags&RESET_ERASE))return;
     int rc;
-    struct reset_record r={0};
-    rc=settings_load_subtree_direct("corne_factory2",read_boot_record,&r);
-    if(rc){boot_erase_error=rc;return;}
-    if(!valid_record(&r)||!(r.flags&RESET_ERASE))return;
 #if IS_ENABLED(CONFIG_SETTINGS_NVS)
     void *storage=NULL;const struct flash_area *fa=NULL;
     rc=settings_storage_get(&storage);
@@ -74,10 +65,15 @@ void corne_factory_before_settings_load(void){
     rc=-ENOTSUP;
 #endif
     if(!rc)sys_reboot(SYS_REBOOT_COLD);
-    /* No repeated boot loop on a failed clear. Report the error and let
-     * the user use the original settings_reset UF2 if storage is damaged. */
+    /* If erase fails, do not reboot indefinitely or prevent normal BLE
+     * startup. Report the error; use the normal Settings Reset UF2. */
     boot_erase_error=rc?rc:-EIO;
-    return;
+}
+void corne_factory_before_settings_commit(void){
+    static bool checked;
+    if(checked)return;
+    checked=true;
+    factory_clear_loaded_record();
 }
 static int commit(struct reset_record r){
     int rc=settings_save_one(reset_key,&r,sizeof(r));if(!rc){record=r;atomic_set(&pending,!!(r.flags&RESET_PENDING));}return rc;

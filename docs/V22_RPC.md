@@ -41,6 +41,8 @@ Right equivalents through op22/23 peer read pages:
 56 CPU start/read/renew, 57 CPU stop. Existing stack and queue pages intact.
 
 ## Independent Hold-Tap
+
+New slots use deterministic local IDs 0xf100..0xf11f unless an existing persisted ID is loaded. Always use the ID returned by op41; never infer it from the slot index. Native behavior IDs are unchanged.
 41(index=slot 0..31) reads values
 [allocated, hold_target_index, tap_target_index, tapping_term_ms,
 quick_tap_ms, require_prior_idle_ms, flavor, flags, positions_low,positions_high].
