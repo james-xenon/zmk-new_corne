@@ -48,7 +48,8 @@ def extend_widget(s):
         start=s.index(a)+len(a);end=s.index('\n}',start)
         s=s[:start]+'\n    '+body+s[end:]
     s=once(s,'indicate_manual_layer_with_color(CONFIG_WS2812_WIDGET_LAYER_COLOR_MANUAL);','indicate_manual_layer_with_color(corne_style_manual_color(false));')
-    return once(s,'indicate_manual_layer_with_color(WS2812_WIDGET_LAYER_COLOR_MANUAL_ORANGE);','indicate_manual_layer_with_color(corne_style_manual_color(true));')
+    s=once(s,'indicate_manual_layer_with_color(WS2812_WIDGET_LAYER_COLOR_MANUAL_ORANGE);','indicate_manual_layer_with_color(corne_style_manual_color(true));')
+    return s+'\n#include "corne_widget_policy.inc"\n'
 
 def extend_plan(base,role,edits,cm):
     src=base/'zmk/app/src'; bh=src/'behaviors'
@@ -60,6 +61,7 @@ def extend_plan(base,role,edits,cm):
     widget=base/'zmk-ws2812-driver/src/widget.c'
     put(widget,extend_widget(read(widget)))
     copy('widget_style.inc',widget.parent/'corne_widget_style.inc')
+    copy('widget_policy.inc',widget.parent/'corne_widget_policy.inc')
     scan=base/'zmk/app/module/drivers/kscan/kscan_gpio_matrix.c'
     s=read(scan);a='            zmk_debounce_update(&data->matrix_state[index], active, config->debounce_scan_period_ms,'
     s=once(s,a,'            corne_raw_sample(index,active,zmk_debounce_is_pressed(&data->matrix_state[index]));\n'+a)

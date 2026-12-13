@@ -53,6 +53,14 @@ int main(void){
     q=(zmk_ble_management_Request){.which_request_type=zmk_ble_management_Request_forget_split_bond_tag};
     assert(call(q).which_response_type==zmk_ble_management_Response_error_tag);
     assert(select_count==1&&priority_count==1&&save_count==writes);
+    r=name(1,"Laptop");assert(r.response_type.set_profile_name.success);
+    storage_rc=-EIO;assert(corne_v21_ble_labels_reset()==-EIO);storage_rc=0;
+    r=get();assert(!strcmp(r.response_type.get_profiles.profiles[1].name,"Laptop"));
+    assert(!corne_v21_ble_labels_reset());
+    r=get();assert(!strcmp(r.response_type.get_profiles.profiles[1].name,"Profile 1"));
+    assert(r.response_type.get_profiles.profiles[1].is_active&&!r.response_type.get_profiles.profiles[1].is_open);
+    assert(!strcmp(last_key,"corne_ble_v1/p01"));
+    int deleted=delete_count;assert(!corne_v21_ble_labels_reset()&&deleted==delete_count);
     puts("PASS: real BLE adapter: live profiles, address-bound names, persistence failure, bounds, selection, priority, split status, destructive RPC blocked");
     return 0;
 }

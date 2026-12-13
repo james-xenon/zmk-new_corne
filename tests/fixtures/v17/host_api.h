@@ -51,6 +51,12 @@ static inline int settings_save_one(const char *key,const void *data,size_t len)
     snprintf(last_key,sizeof(last_key),"%s",key);
     memcpy(saved_bytes,data,len);saved_len=len;return 0;
 }
+static int delete_count;
+static inline int settings_delete(const char *key){
+    assert(!lock_depth);delete_count++;
+    if(storage_rc)return storage_rc;
+    snprintf(last_key,sizeof(last_key),"%s",key);saved_len=0;return 0;
+}
 static inline ssize_t read_fixture(void *arg,void *out,size_t len){memcpy(out,arg,len);return len;}
 #define SETTINGS_STATIC_HANDLER_DEFINE(id,key,get,set,commit,export) \
  static __attribute__((used)) int (*settings_##id)(const char*,size_t,settings_read_cb,void*)=set

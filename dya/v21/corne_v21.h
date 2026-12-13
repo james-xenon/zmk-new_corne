@@ -12,6 +12,14 @@
 #define CORNE_V21_RGB_MASK 0xfffe0000u
 #define CORNE_V21_MONITOR_TAG 0xc2120000u
 #define CORNE_V21_RADIO_TAG 0xc2150000u
+#define CORNE_V21_POLICY_TAG 0xc2160000u
+#define CORNE_WIDGET_POLICY_VALUES 3u
+#define CORNE_RESET_ALL 262143u
+int corne_widget_policy_get(unsigned view,int32_t *v);
+int corne_widget_policy_set(const int32_t *v);
+int corne_widget_policy_reset(void);
+int corne_widget_policy_remote(uint32_t packed);
+int corne_v21_ble_labels_reset(void);
 int corne_radio_status(unsigned i,bool live,int32_t *v);
 int corne_radio_save(unsigned i,int32_t value);
 int corne_radio_remote(int32_t value);

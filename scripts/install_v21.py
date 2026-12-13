@@ -30,6 +30,11 @@ def rgb_behavior(s):
     anchor='static int on_keymap_binding_pressed(struct zmk_behavior_binding *binding,\n                                     struct zmk_behavior_binding_event event) {'
     return once(s,anchor,anchor+'''
 #if !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+    if (binding->param1 == CORNE_V21_POLICY_TAG) {
+        extern bool corne_activity_remote_allowed(void);
+        if(!corne_activity_remote_allowed())return -EBUSY;
+        return corne_widget_policy_remote(binding->param2);
+    }
     if (binding->param1 == CORNE_V21_RADIO_TAG) {
         extern bool corne_activity_remote_allowed(void);
         if(!corne_activity_remote_allowed())return -EBUSY;

@@ -70,6 +70,14 @@ static int style_peer(unsigned index,int32_t value) {
     struct zmk_behavior_binding_event ev={.position=0,.timestamp=k_uptime_get()};
     return zmk_split_central_invoke_behavior(0,&b,ev,true);
 }
+static int policy_peer(const int32_t *v){
+    if(!corne_split_peer_connected())return -ENOTCONN;
+    if(corne_activity_sleep_transition())return -EBUSY;
+    struct zmk_behavior_binding b={.behavior_dev=DEVICE_DT_NAME(DT_NODELABEL(rgb_ug)),
+        .param1=CORNE_V21_POLICY_TAG,.param2=(uint32_t)v[0]|((uint32_t)v[1]<<1)|((uint32_t)v[2]<<7)};
+    struct zmk_behavior_binding_event ev={.position=0,.timestamp=k_uptime_get()};
+    return zmk_split_central_invoke_behavior(0,&b,ev,true);
+}
 static int get_hold(corne_v21_Response *r,unsigned index,bool defaults) {
     struct corne_ht_values value; const char *name,*hold,*tap;
     int rc=corne_ht_get(index,defaults,&value,&name,&hold,&tap);
@@ -105,7 +113,7 @@ static int reset_dya_scope(const char *name) {
 }
 static int reset_scope(corne_v21_Response *r,unsigned mask) {
     // Deliberately scoped; never erase bonds, split identity, or unrelated settings.
-    if (!mask || (mask&~65535u)) return -EINVAL;
+    if (!mask || (mask&~CORNE_RESET_ALL)) return -EINVAL;
     unsigned done=0; int rc=0;
     if (mask&1u) {
         for (unsigned i=0;i<corne_ht_count();i++) { rc=corne_ht_reset(i); if (rc) goto end; }
@@ -201,6 +209,13 @@ static int reset_scope(corne_v21_Response *r,unsigned mask) {
         rc=radio_peer(4);if(rc)goto end;
         done|=32768u;
     }
+    if(mask&65536u){
+        if(!corne_split_peer_connected()){rc=-ENOTCONN;goto end;}
+        rc=corne_widget_policy_reset();if(rc)goto end;
+        int32_t v[CORNE_WIDGET_POLICY_VALUES];rc=corne_widget_policy_get(1,v);if(rc)goto end;
+        done|=65536u;rc=policy_peer(v);if(rc)goto end;
+    }
+    if(mask&131072u){rc=corne_v21_ble_labels_reset();if(rc)goto end;done|=131072u;}
 end:
     r->values_count=1; r->values[0]=done; return rc;
 }
@@ -230,17 +245,17 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
     if (q.op>=14 && zmk_studio_core_get_lock_state()!=ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED) {
         r->status=-EACCES; return true;
     }
-    bool writes=q.op==27 || q.op==21 || q.op==16 || q.op==17 || q.op==19 || q.op==4 || q.op==5 || q.op==7 || q.op==8 || q.op==12;
+    bool writes=q.op==30 || q.op==27 || q.op==21 || q.op==16 || q.op==17 || q.op==19 || q.op==4 || q.op==5 || q.op==7 || q.op==8 || q.op==12;
     if (writes && (zmk_studio_core_get_lock_state()!=ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED ||
         zmk_activity_get_state()!=ZMK_ACTIVITY_ACTIVE || corne_activity_sleep_transition())) {
         r->status=-EBUSY; return true;
     }
     switch (q.op) {
     case 0: // Capabilities: protocol, counts, radio compiled defaults, supported reset mask.
-        r->values_count=10; r->values[9]=127; r->values[0]=corne_ht_count();
+        r->values_count=10; r->values[9]=255; r->values[0]=corne_ht_count();
         r->values[1]=ARRAY_SIZE(corne_v21_sources); r->values[2]=37;
         r->values[3]=CONFIG_BT_CTLR_TX_PWR_DBM; r->values[4]=4;
-        r->values[5]=65535; r->values[6]=2; r->values[7]=IS_ENABLED(CONFIG_BT_CTLR_TX_PWR_DYNAMIC_CONTROL); // software monitor mode control, no auto-reset
+        r->values[5]=CORNE_RESET_ALL; r->values[6]=2; r->values[7]=IS_ENABLED(CONFIG_BT_CTLR_TX_PWR_DYNAMIC_CONTROL); // software monitor mode control, no auto-reset
         r->values[8]=15000;
         break;
     case 1: { // Status, cached values only; -1 means not yet known.
@@ -290,7 +305,9 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
     case 9: // Start/stop/reset logical diagnostics, RAM only.
         if (q.index>2) { r->status=-EINVAL; break; }
         corne_v21_diag_capture(q.index==1,q.index==2); break;
-    case 10: r->status=corne_v21_diag_get(q.index,r->values);
+    case 10:
+        if(zmk_studio_core_get_lock_state()!=ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED){r->status=-EACCES;break;}
+        r->status=corne_v21_diag_get(q.index,r->values);
         if (!r->status) r->values_count=6;
         break;
     case 11:
@@ -372,6 +389,15 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
         break;
     case 28:
         r->status=corne_stack_get(r->values);if(!r->status)r->values_count=4;break;
+    case 29: // Local widget policy, view 0 active, 1 default, 2 saved.
+        r->status=corne_widget_policy_get(q.offset,r->values);if(!r->status)r->values_count=CORNE_WIDGET_POLICY_VALUES;break;
+    case 30: // Explicit full policy save: index 0 local, 1 both, 2 right.
+        if(q.index>2||q.values_count!=CORNE_WIDGET_POLICY_VALUES||q.values[0]<0||q.values[0]>1||
+           q.values[1]<1||q.values[1]>60||q.values[2]<0||q.values[2]>1){r->status=-EINVAL;break;}
+        if(q.index&&!corne_split_peer_connected()){r->status=-ENOTCONN;break;}
+        if(q.index!=2)r->status=corne_widget_policy_set(q.values);
+        if(!r->status&&q.index)r->status=policy_peer(q.values);
+        break;
     default: r->status=-ENOTSUP; break;
     }
     return true;

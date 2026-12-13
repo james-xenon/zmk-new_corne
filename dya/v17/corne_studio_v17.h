@@ -17,3 +17,6 @@ void corne_encoder_apply_override(const struct zmk_behavior_binding *sensor_bind
 /* Read-only views of the already existing state. */
 enum zmk_transport corne_preferred_transport(void);
 bool corne_split_peer_connected(void);
+
+/* Scoped V21 reset: private UI labels only, not Bluetooth bonds. */
+int corne_v21_ble_labels_reset(void);

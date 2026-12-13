@@ -31,7 +31,7 @@ static uint8_t read_result(struct bt_conn *conn,uint8_t err,struct bt_gatt_read_
     k_spin_unlock(&read_lock,k);return BT_GATT_ITER_STOP;
 }
 int corne_peer_read(unsigned page,int32_t *out){
-    if(page>8&&(page<16||page>50))return -ERANGE;
+    if(page>9&&(page<16||page>50))return -ERANGE;
     k_mutex_lock(&read_mutex,K_FOREVER);k_spinlock_key_t k=k_spin_lock(&read_lock);
     if(status==-EINPROGRESS){k_spin_unlock(&read_lock,k);k_mutex_unlock(&read_mutex);return -EBUSY;}
     if(++ticket>INT32_MAX)ticket=1;out[0]=ticket;selected_page=page;status=-EINPROGRESS;k_spin_unlock(&read_lock,k);
@@ -59,6 +59,7 @@ static ssize_t peer_page(struct bt_conn *conn,const struct bt_gatt_attr *attr,vo
     else if(page>=3&&page<=6){int32_t a[CORNE_STYLE_COUNT];corne_style_get(false,a);for(unsigned i=0;i<4;i++)if((page-3)*4+i<CORNE_STYLE_COUNT)v[i]=a[(page-3)*4+i];}
     else if(page==7){corne_radio_status(0,false,v);}
     else if(page==8){corne_stack_get(v);}
+    else if(page==9){corne_widget_policy_get(0,v);}
     else if(page>=16&&page<=50){int32_t a[5];if(corne_raw_get(page-16,a))return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);for(unsigned i=0;i<4;i++)v[i]=a[i];}
     else return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
     uint8_t data[16];for(unsigned i=0;i<4;i++)sys_put_le32((uint32_t)v[i],data+4*i);
@@ -69,7 +70,7 @@ static ssize_t peer_page(struct bt_conn *conn,const struct bt_gatt_attr *attr,vo
  * count is bounded by the Corne matrix (5 rows x 7 columns). */
 BT_GATT_SERVICE_DEFINE(corne_v21_readback,
     BT_GATT_PRIMARY_SERVICE(CORNE_UUID_PTR(255)),
-    CORNE_PAGE(0) CORNE_PAGE(1) CORNE_PAGE(2) CORNE_PAGE(3) CORNE_PAGE(4) CORNE_PAGE(5) CORNE_PAGE(6) CORNE_PAGE(7) CORNE_PAGE(8)
+    CORNE_PAGE(0) CORNE_PAGE(1) CORNE_PAGE(2) CORNE_PAGE(3) CORNE_PAGE(4) CORNE_PAGE(5) CORNE_PAGE(6) CORNE_PAGE(7) CORNE_PAGE(8) CORNE_PAGE(9)
     CORNE_PAGE(16) CORNE_PAGE(17) CORNE_PAGE(18) CORNE_PAGE(19) CORNE_PAGE(20) CORNE_PAGE(21) CORNE_PAGE(22)
     CORNE_PAGE(23) CORNE_PAGE(24) CORNE_PAGE(25) CORNE_PAGE(26) CORNE_PAGE(27) CORNE_PAGE(28) CORNE_PAGE(29)
     CORNE_PAGE(30) CORNE_PAGE(31) CORNE_PAGE(32) CORNE_PAGE(33) CORNE_PAGE(34) CORNE_PAGE(35) CORNE_PAGE(36)

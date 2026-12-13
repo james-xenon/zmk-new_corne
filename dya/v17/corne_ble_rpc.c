@@ -62,6 +62,17 @@ static int set_label(uint32_t i,const char *name) {
     if (!rc) labels[i]=r;
     return rc;
 }
+/* Remove only Corne's private profile labels, never a BLE bond or key. */
+int corne_v21_ble_labels_reset(void){
+    for(unsigned i=0;i<ZMK_BLE_PROFILE_COUNT;i++){
+        const struct label_record empty={0};
+        if(!memcmp(&labels[i],&empty,sizeof(empty)))continue;
+        char key[32];snprintf(key,sizeof(key),PROFILE_SETTINGS "/p%02u",i);
+        int rc=settings_delete(key);if(rc)return rc;
+        labels[i]=empty;
+    }
+    return 0;
+}
 static struct zmk_rpc_custom_subsystem_meta meta={
     .ui_urls=NULL,.ui_urls_count=0,.security=ZMK_STUDIO_RPC_HANDLER_UNSECURED,
 };

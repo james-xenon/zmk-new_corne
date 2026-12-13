@@ -153,7 +153,7 @@ def main():
     else:raise AssertionError('duplicate patch accepted')
     rpc=(ROOT/'dya/v21/corne_v21_rpc.c').read_text()
     for op in range(29):assert f'case {op}:' in rpc
-    assert 'mask&~65535u' in rpc
+    assert 'mask&~CORNE_RESET_ALL' in rpc
     peer=(EXT/'peer.c').read_text();assert all(f'CORNE_PAGE({i})' in peer for i in range(16,51))
     assert 'BT_GATT_PERM_READ_ENCRYPT' in peer and 'K_TIMER_DEFINE' not in peer
     print('RPC/port: all operations present, encrypted peer pages, widget duplicate port rejected')
