@@ -1,0 +1,4 @@
+corne.v21.Request.values max_count:16
+corne.v21.Response.values max_count:16
+corne.v21.Response.name max_size:64
+corne.v21.Response.data max_size:128

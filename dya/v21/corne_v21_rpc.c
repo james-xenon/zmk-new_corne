@@ -1,0 +1,187 @@
+/* SPDX-License-Identifier: MIT */
+#include <errno.h>
+#include <string.h>
+#include <stdio.h>
+#include <zephyr/kernel.h>
+#include <zephyr/device.h>
+#include <zephyr/sys/util.h>
+#include <zmk/activity.h>
+#include <zmk/keymap.h>
+#include <zmk/behavior.h>
+#include <zmk/split/central.h>
+#include <zmk/studio/custom.h>
+#include <zmk/studio/core.h>
+#include <zmk/studio/corne_studio_v17.h>
+#include <zmk/corne_v18_limits.h>
+#include <pb_decode.h>
+#include <pb_encode.h>
+#include <proto/corne/v21/corne_v21.pb.h>
+#include "../corne_v21.h"
+#include "corne_v21_sources.inc"
+extern int corne_battery_read_percent(void);
+extern volatile uint32_t corne_boot_resetreas;
+extern bool corne_activity_sleep_transition(void);
+static struct zmk_rpc_custom_subsystem_meta meta={
+    .ui_urls=NULL,.ui_urls_count=0,.security=ZMK_STUDIO_RPC_HANDLER_UNSECURED};
+ZMK_RPC_CUSTOM_SUBSYSTEM(corne__v21,&meta,handle_v21);
+ZMK_RPC_CUSTOM_SUBSYSTEM_RESPONSE_BUFFER(corne__v21,corne_v21_Response);
+static int rgb_peer(const int32_t *v) {
+    if (!corne_split_peer_connected()) return -ENOTCONN;
+    if (!corne_rgb_valid(v) || corne_activity_sleep_transition()) return -EBUSY;
+    struct zmk_behavior_binding b={.behavior_dev=DEVICE_DT_NAME(DT_NODELABEL(rgb_ug)),
+        .param1=corne_rgb_pack1(v),.param2=corne_rgb_pack2(v)};
+    struct zmk_behavior_binding_event ev={.position=0,.timestamp=k_uptime_get()};
+    return zmk_split_central_invoke_behavior(0,&b,ev,true);
+}
+static int get_hold(corne_v21_Response *r,unsigned index,bool defaults) {
+    struct corne_ht_values value; const char *name,*hold,*tap;
+    int rc=corne_ht_get(index,defaults,&value,&name,&hold,&tap);
+    if (rc) return rc;
+    r->total=corne_ht_count();
+    r->offset=zmk_behavior_get_local_id(name);
+    if (strlen(name)>=sizeof(r->name)) return -EOVERFLOW;
+    snprintf(r->name,sizeof(r->name),"%s",name);
+    size_t h=strlen(hold)+1,t=strlen(tap)+1;
+    if (h+t>sizeof(r->data.bytes)) return -EOVERFLOW;
+    memcpy(r->data.bytes,hold,h); memcpy(r->data.bytes+h,tap,t);
+    r->data.size=h+t;
+    memcpy(r->values,value.v,sizeof(value.v)); r->values_count=CORNE_V21_HT_VALUES;
+    return 0;
+}
+static int source_page(corne_v21_Response *r,unsigned index,unsigned offset) {
+    if (index>=ARRAY_SIZE(corne_v21_sources)) return -ENOENT;
+    const struct corne_v21_source *s=&corne_v21_sources[index];
+    if (offset>s->size) return -ERANGE;
+    r->total=s->size; r->offset=offset;
+    snprintf(r->name,sizeof(r->name),"%s",s->name);
+    size_t n=MIN(s->size-offset,sizeof(r->data.bytes));
+    memcpy(r->data.bytes,s->data+offset,n); r->data.size=n; return 0;
+}
+static int reset_scope(corne_v21_Response *r,unsigned mask) {
+    // Deliberately scoped; never erase bonds, split identity, or unrelated settings.
+    if (!mask || (mask&~63u)) return -EINVAL;
+    unsigned done=0; int rc=0;
+    if (mask&1u) {
+        for (unsigned i=0;i<corne_ht_count();i++) { rc=corne_ht_reset(i); if (rc) goto end; }
+        done|=1;
+    }
+    if (mask&2u) {
+        rc=corne_v21_encoder_reset_all(); if (rc) goto end;
+        done|=2;
+    }
+    if (mask&4u) {
+        rc=corne_v21_rgb_reset(); if (rc) goto end;
+        done|=4;
+        int32_t v[CORNE_V21_RGB_VALUES]; rc=corne_v21_rgb_get(v);
+        if (!rc) rc=rgb_peer(v);
+        if (rc) goto end;
+    }
+    if (mask&16u) {
+        rc=zmk_keymap_reset_settings(); if (rc) goto end;
+        done|=16;
+    }
+    if (mask&8u) {
+        if (!corne_split_peer_connected()) { rc=-ENOTCONN; goto end; }
+        rc=corne_v18_set_limits((struct corne_v18_limits){CONFIG_ZMK_IDLE_TIMEOUT,CONFIG_ZMK_IDLE_SLEEP_TIMEOUT});
+        if (rc) goto end;
+        done|=8;
+        rc=corne_v18_send_limits();
+    }
+    if (mask&32u) {
+        int32_t actual;
+        rc=corne_v21_host_power(true,CONFIG_BT_CTLR_TX_PWR_DBM,&actual);
+        if (rc==-ENOTCONN) rc=0; /* no active override survives a disconnect */
+        if (rc) goto end;
+        done|=32;
+    }
+end:
+    r->values_count=1; r->values[0]=done; return rc;
+}
+static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) {
+    corne_v21_Response *r=ZMK_RPC_CUSTOM_SUBSYSTEM_RESPONSE_BUFFER_ALLOCATE(corne__v21,encode);
+    *r=(corne_v21_Response)corne_v21_Response_init_zero;
+    r->protocol=CORNE_V21_PROTOCOL;
+    corne_v21_Request q=corne_v21_Request_init_zero;
+    pb_istream_t in=pb_istream_from_buffer(raw->payload.bytes,raw->payload.size);
+    if (!pb_decode(&in,corne_v21_Request_fields,&q)) { r->status=-EINVAL; return true; }
+    r->index=q.index;
+    if (q.op!=0 && q.protocol!=CORNE_V21_PROTOCOL) { r->status=-EPROTONOSUPPORT; return true; }
+    /* Source files may contain user macro strings. Do not disclose them while
+     * the Studio transport is locked. Capability discovery remains public. */
+    if ((q.op==2 || q.op==3) && zmk_studio_core_get_lock_state()!=ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED) {
+        r->status=-EACCES; return true;
+    }
+    bool writes=q.op==4 || q.op==5 || q.op==7 || q.op==8 || q.op==9 || q.op==12;
+    if (writes && (zmk_studio_core_get_lock_state()!=ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED ||
+        zmk_activity_get_state()!=ZMK_ACTIVITY_ACTIVE || corne_activity_sleep_transition())) {
+        r->status=-EBUSY; return true;
+    }
+    switch (q.op) {
+    case 0: // Capabilities: protocol, counts, radio compiled defaults, supported reset mask.
+        r->values_count=8; r->values[0]=corne_ht_count();
+        r->values[1]=ARRAY_SIZE(corne_v21_sources); r->values[2]=37;
+        r->values[3]=CONFIG_BT_CTLR_TX_PWR_DBM; r->values[4]=4;
+        r->values[5]=63; r->values[6]=1; r->values[7]=IS_ENABLED(CONFIG_BT_CTLR_TX_PWR_DYNAMIC_CONTROL); // active-only software watchdog, no auto-reset
+        break;
+    case 1: { // Status, cached values only; -1 means not yet known.
+        uint32_t age=UINT32_MAX;
+        r->values_count=10;
+        r->values[0]=corne_battery_read_percent();
+        r->values[1]=corne_split_peer_connected()?corne_v21_right_battery(&age):-1;
+        r->values[2]=age<=INT32_MAX?(int32_t)age:-1;
+        r->values[3]=corne_split_peer_connected();
+        r->values[4]=(int32_t)corne_boot_resetreas;
+        r->values[5]=zmk_activity_get_state();
+        r->values[6]=(int32_t)corne_v21_watchdog_incidents();
+        r->values[7]=corne_v21_watchdog_enabled();
+        struct corne_v18_limits limits=corne_v18_get_limits();
+        r->values[8]=limits.idle_ms; r->values[9]=limits.sleep_ms;
+        break;
+    }
+    case 2: r->status=source_page(r,q.index,q.offset); break;
+    case 3: r->status=get_hold(r,q.index,q.offset==1); break;
+    case 4: {
+        if (q.values_count!=CORNE_V21_HT_VALUES) { r->status=-EINVAL; break; }
+        struct corne_ht_values v; memcpy(v.v,q.values,sizeof(v.v));
+        r->status=corne_ht_set(q.index,&v);
+        if (!r->status) r->status=get_hold(r,q.index,false);
+        break;
+    }
+    case 5: r->status=corne_ht_reset(q.index);
+        if (!r->status) r->status=get_hold(r,q.index,false);
+        break;
+    case 6: r->status=corne_v21_rgb_get(r->values);
+        if (!r->status) r->values_count=CORNE_V21_RGB_VALUES;
+        break;
+    case 7: // index 0: left; index 1: left plus queued absolute right command.
+        if (q.index>1 || q.values_count!=CORNE_V21_RGB_VALUES || !corne_rgb_valid(q.values)) {
+            r->status=-EINVAL; break;
+        }
+        if (q.index==1 && !corne_split_peer_connected()) { r->status=-ENOTCONN; break; }
+        r->status=corne_v21_rgb_set(q.values);
+        if (!r->status) {
+            r->values_count=CORNE_V21_RGB_VALUES;
+            r->status=corne_v21_rgb_get(r->values);
+            if (!r->status && q.index==1) r->status=rgb_peer(r->values);
+        }
+        break;
+    case 8: r->status=reset_scope(r,q.index); break;
+    case 9: // Start/stop/reset logical diagnostics, RAM only.
+        if (q.index>2) { r->status=-EINVAL; break; }
+        corne_v21_diag_capture(q.index==1,q.index==2); break;
+    case 10: r->status=corne_v21_diag_get(q.index,r->values);
+        if (!r->status) r->values_count=3;
+        break;
+    case 11:
+        r->status=corne_v21_host_power(false,0,r->values);
+        if (!r->status) r->values_count=1;
+        break;
+    case 12:
+        if (q.values_count!=1) { r->status=-EINVAL; break; }
+        r->status=corne_v21_host_power(true,q.values[0],r->values);
+        if (!r->status) r->values_count=1;
+        break;
+    default: r->status=-ENOTSUP; break;
+    }
+    return true;
+}

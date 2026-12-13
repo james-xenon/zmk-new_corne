@@ -1,0 +1,20 @@
+syntax = "proto3";
+package corne.v21;
+// Versioned, bounded, discoverable protocol. All writes require unlocked Studio.
+message Request {
+  uint32 op = 1;
+  uint32 index = 2;
+  uint32 offset = 3;
+  repeated sint32 values = 4;
+  uint32 protocol = 5;
+}
+message Response {
+  sint32 status = 1; // 0 success; negative errno; consult operation docs for partial results
+  uint32 protocol = 2;
+  uint32 index = 3;
+  uint32 total = 4;
+  uint32 offset = 5;
+  string name = 6;
+  repeated sint32 values = 7;
+  bytes data = 8;
+}
