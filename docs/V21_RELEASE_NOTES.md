@@ -33,3 +33,11 @@ Full local V21 test rerun timed out; no full ARM rebuild or hardware
 test has been performed for V21.2. No protocol, monitor policy,
 power management or runtime logic changed. Previously documented
 missing features remain outstanding.
+
+## V21.3 — extended runtime controls (candidate)
+
+Incremental over V21.2, whose successful ARM build was reported by the user. V21.3 adds compiled action enumeration and bounded persisted field overrides applied at restart, pointer movement/scroll scale and timings, colors/timing of existing widget indications, encrypted request-driven right-half readback, per-half sampled GPIO matrix diagnostics, saved host/split TX preferences with reconnect fallback policy, and two on-demand stack high-water marks. Reset mask expanded; old RPC protobuf and operation numbers retained. No new periodic diagnostic jobs; watchdog default remains OFF. No changes to canonical V20 keymap/config/power engine/driver repository. Deterministic source transformations are performed in the isolated dependency checkout. Both ordinary halves must be updated together; preserve settings-reset and V20 fallback UF2s. Do not flash mixed V21.2/V21.3 halves.
+
+Limitations: compiled static action topology, arbitrary Press/Release and parameter-routing edits, insertion/deletion, arbitrary layer trigger redesign and arbitrary DTS/Kconfig text execution are not implemented. Static edits require restart, not firmware rebuild. Readback is an actual runtime snapshot, not a distributed atomic commit or confirmed flash write. Radio fallback, GATT integration, native behavior adapters and stack measurements require ARM and hardware validation. New radio functionality enables dynamic TX control on the right; default +8/+4 and original connection timing remain. No claim of unchanged physical current or fully verified firmware.
+
+Host tests: test_v21_host.py and test_v21_3_host.py passed locally. V21.3 tests compile actual static journal, pointer, raw matrix and widget logic with host stubs and check source contracts. Other full regression suites were attempted together and exceeded the local time limit; they remain mandatory CI gates. No ARM toolchain or physical device here. Code/contract review is not a full integration test. See V21_RPC.md for details.

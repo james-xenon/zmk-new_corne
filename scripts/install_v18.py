@@ -197,8 +197,11 @@ def power_sources(base):
         zmk/"app/include/zmk/corne_v18_limits.h":(SRC/"corne_v18_limits.h").read_bytes(),
     }
 
-def verify(base,central):
+def verify(base,central,extended=False):
     for path,data in power_sources(base).items():
+        if extended and path==base/"zmk-ws2812-driver/src/widget.c":
+            from install_v21_extended import extend_widget
+            data=extend_widget(data.decode()).encode()
         require(path.is_file() and path.read_bytes()==data,
                 "V20 integrated power source mismatch: "+str(path))
     print("V20 integrated activity, widget and runtime limits verified; no second source rewrite")
@@ -329,12 +332,13 @@ if __name__=="__main__":
     ap.add_argument("--audit",type=Path,required=True)
     ap.add_argument("--role",choices=("left","right"),required=True)
     ap.add_argument("--verify",action="store_true")
+    ap.add_argument("--extended",action="store_true")
     args=ap.parse_args()
     central=args.role=="left"
     from port_v18_5 import plan as compat_plan, verify as compat_verify
     revision=config_revision()
     if args.verify:
-        verify(args.base,central)
+        verify(args.base,central,args.extended)
     else:
         install(args.base,args.audit,central,compatibility_plan=compat_plan,revision=revision)
     if central:

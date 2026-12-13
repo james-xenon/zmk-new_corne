@@ -21,7 +21,7 @@ jobs:
         run: |
           set -eu
           python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2'
-          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py tests/test_v18_host.py tests/test_v18_5_host.py tests/test_v20_host.py tests/test_v21_host.py; do
+          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py tests/test_v18_host.py tests/test_v18_5_host.py tests/test_v20_host.py tests/test_v21_host.py tests/test_v21_3_host.py; do
             python3 "$test"
           done
 
@@ -32,7 +32,9 @@ jobs:
           matrix=$(yq -oj -I0 'build.yaml' | jq -c --arg flags "$flags" '
             {include: [.include[] |
               if .shield == "eyelash_corne_left" then
-                .["cmake-args"] += (" " + $flags)
+                .["cmake-args"] += (" " + $flags + " -DCONFIG_INIT_STACKS=y -DCONFIG_THREAD_STACK_INFO=y")
+              elif .shield == "eyelash_corne_right" then
+                .["cmake-args"] = ((.["cmake-args"] // "") + " -DCONFIG_BT_CTLR_TX_PWR_DYNAMIC_CONTROL=y -DCONFIG_INIT_STACKS=y -DCONFIG_THREAD_STACK_INFO=y")
               else . end]}')
           echo "build_matrix=$matrix" >> "$GITHUB_ENV"
           printf '%s\n' "$matrix"
@@ -255,7 +257,7 @@ jobs:
             *eyelash_corne_right*) role=right ;;
             *) exit 1 ;;
           esac
-          python3 "${GITHUB_WORKSPACE}/scripts/install_v18.py" --base "${{ env.base_dir }}" --audit "${{ env.build_dir }}-dya-audit" --role "$role" --verify
+          python3 "${GITHUB_WORKSPACE}/scripts/install_v18.py" --base "${{ env.base_dir }}" --audit "${{ env.build_dir }}-dya-audit" --role "$role" --verify --extended
           python3 "${GITHUB_WORKSPACE}/scripts/install_v21.py" --base "${{ env.base_dir }}" --audit "${{ env.build_dir }}-dya-audit" --role "$role" --verify
           grep -Fq "CORNE_V4_LOCAL_BATTERY_ONLY" "$widget_file"
           grep -Fq "CORNE_BATTERY_COLOR_HYSTERESIS_V5" "$widget_file"
@@ -491,14 +493,14 @@ jobs:
               cp "$BASE_DIR/zephyr/$rel" "$audit/zephyr/$rel"
             fi
           done
-          for rel in app/src/keymap.c app/include/zmk/keymap.h app/src/studio app/include/zmk/studio app/include/zmk/endpoints.h app/src/endpoints.c app/src/activity.c app/src/corne_v18_activity.inc app/include/zmk/corne_v18_limits.h app/src/rgb_underglow.c app/src/battery.c app/src/ext_power_generic.c app/src/corne_v21.h app/src/corne_v21_rgb.inc app/src/corne_v21_watchdog.c app/src/corne_v21_monitor_policy.h app/src/corne_v21_diagnostics.c app/src/corne_v21_radio.c app/src/behaviors/behavior_hold_tap.c app/src/behaviors/corne_v21_hold_tap.inc app/src/behaviors/corne_v21_identity.h app/src/behaviors/behavior_rgb_underglow.c app/src/split/bluetooth/central.c app/src/split/bluetooth/corne_v21_right_battery.inc app/CMakeLists.txt; do
+          for rel in app/src/keymap.c app/include/zmk/keymap.h app/src/studio app/include/zmk/studio app/include/zmk/endpoints.h app/src/endpoints.c app/src/activity.c app/src/corne_v18_activity.inc app/include/zmk/corne_v18_limits.h app/src/rgb_underglow.c app/src/battery.c app/src/ext_power_generic.c app/src/corne_v21.h app/src/corne_v21_rgb.inc app/src/corne_v21_watchdog.c app/src/corne_v21_monitor_policy.h app/src/corne_v21_diagnostics.c app/src/corne_v21_radio.c app/src/corne_static_api.h app/src/corne_static_records.c app/src/corne_static_combo.inc app/src/corne_extended_api.h app/src/corne_peer.c app/src/corne_raw_matrix.c app/src/corne_stack.c app/src/main.c app/src/combo.c app/module/drivers/kscan/kscan_gpio_matrix.c app/src/behaviors/behavior_macro.c app/src/behaviors/corne_static_macro.inc app/src/behaviors/behavior_tap_dance.c app/src/behaviors/corne_static_dance.inc app/src/behaviors/behavior_input_two_axis.c app/src/behaviors/corne_pointer.inc app/src/behaviors/behavior_hold_tap.c app/src/behaviors/corne_v21_hold_tap.inc app/src/behaviors/corne_v21_identity.h app/src/behaviors/behavior_rgb_underglow.c app/src/split/bluetooth/central.c app/src/split/bluetooth/corne_v21_right_battery.inc app/CMakeLists.txt; do
             if [ -e "$BASE_DIR/zmk/$rel" ]; then
               mkdir -p "$audit/zmk/$(dirname "$rel")"
               cp -R "$BASE_DIR/zmk/$rel" "$audit/zmk/$rel"
             fi
           done
           # Collect the actual installed widget sources as build evidence.
-          for rel in src/widget.c src/behaviors/behavior_ws2812_activity_sync.c; do
+          for rel in src/widget.c src/corne_widget_style.inc src/behaviors/behavior_ws2812_activity_sync.c; do
             source="$BASE_DIR/zmk-ws2812-driver/$rel"
             if [ -f "$source" ]; then
               mkdir -p "$audit/zmk-ws2812-driver/$(dirname "$rel")"

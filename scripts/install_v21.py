@@ -30,6 +30,22 @@ def rgb_behavior(s):
     anchor='static int on_keymap_binding_pressed(struct zmk_behavior_binding *binding,\n                                     struct zmk_behavior_binding_event event) {'
     return once(s,anchor,anchor+'''
 #if !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+    if (binding->param1 == CORNE_V21_RADIO_TAG) {
+        extern bool corne_activity_remote_allowed(void);
+        if(!corne_activity_remote_allowed())return -EBUSY;
+        return corne_radio_remote((int32_t)binding->param2);
+    }
+    if (binding->param1 == CORNE_V21_RAW_TAG) {
+        extern bool corne_activity_remote_allowed(void);
+        if (binding->param2>2) return -EINVAL;
+        if (binding->param2==1&&!corne_activity_remote_allowed())return -EBUSY;
+        corne_raw_capture(binding->param2);return 0;
+    }
+    if ((binding->param1 & 0xffffff00u) == CORNE_V21_STYLE_TAG) {
+        extern bool corne_activity_remote_allowed(void);
+        if (!corne_activity_remote_allowed()) return -EBUSY;
+        return corne_style_remote(binding->param1 & 255u,(int32_t)binding->param2);
+    }
     if (binding->param1 == CORNE_V21_MONITOR_TAG) {
         extern bool corne_activity_remote_allowed(void);
         /* Stop is safe even during manual sleep. Never record activity. */
@@ -93,12 +109,13 @@ def plan(base,role):
     add_new('rgb_api.inc',src/'corne_v21_rgb.inc')
     add_new('corne_v21.h',src/'corne_v21.h')
     add_new('watchdog.c',src/'corne_v21_watchdog.c')
+    add_new('radio.c',src/'corne_v21_radio.c')
     add_new('monitor_policy.h',src/'corne_v21_monitor_policy.h')
     p=src/'behaviors/behavior_rgb_underglow.c'; put(p,rgb_behavior(read(p)))
     cmake=app/'CMakeLists.txt'; cm=read(cmake)
     # This source is added on ordinary left/right builds only; settings-reset
     # matrix never calls this installer.
-    cm+='\ntarget_sources(app PRIVATE src/corne_v21_watchdog.c)\n'
+    cm+='\ntarget_sources(app PRIVATE src/corne_v21_watchdog.c src/corne_v21_radio.c)\n'
     if role=='left':
         p=src/'behaviors/behavior_hold_tap.c'
         put(p,stock_hold(read(p)))
@@ -132,16 +149,17 @@ def plan(base,role):
         put(p,s)
         add_new('diagnostics.c',src/'corne_v21_diagnostics.c')
         add_new('corne_v21_rpc.c',src/'studio/corne_v21_rpc.c')
-        add_new('radio.c',src/'corne_v21_radio.c')
         put(src/'studio/corne_v21_sources.inc',snapshot)
         for ext in ('proto','options'):
             add_new('corne_v21.'+ext,base/'modules/msgs/zmk-studio-messages/proto/corne/v21'/('corne_v21.'+ext))
         anchor='                        ${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}/proto/zmk/custom.proto\n'
         cm=once(cm,anchor,anchor+'                        ${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}/proto/corne/v21/corne_v21.proto\n')
-        cm+='target_sources(app PRIVATE src/studio/corne_v21_rpc.c src/corne_v21_diagnostics.c src/corne_v21_radio.c)\n'
+        cm+='target_sources(app PRIVATE src/studio/corne_v21_rpc.c src/corne_v21_diagnostics.c)\n'
         info={'source_hashes':hashes,'source_bytes':raw_size,'compressed_bytes':compressed_size,'holdtap_identity':identity,'zmk_revision':rev}
     else:
         info={}
+    from install_v21_extended import extend_plan
+    cm=extend_plan(base,role,edits,cm)
     put(cmake,cm)
     return edits,info
 

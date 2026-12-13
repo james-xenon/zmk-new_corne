@@ -5,14 +5,16 @@ extern uint8_t ws2812_get_widget_brightness(void);
 extern void ws2812_set_widget_brightness(uint8_t percent);
 extern void ws2812_reset_widget_brightness(void);
 extern int corne_widget_flush_settings(void);
-int corne_v21_rgb_get(int32_t *v) {
+static int corne_rgb_get_with_timeout(int32_t *v,k_timeout_t timeout) {
     if (!led_strip) return -ENODEV;
-    k_mutex_lock(&rgb_rail_mutex,K_FOREVER);
+    if(k_mutex_lock(&rgb_rail_mutex,timeout))return -EBUSY;
     v[0]=state.on; v[1]=state.current_effect; v[2]=state.color.h;
     v[3]=state.color.s; v[4]=state.color.b; v[5]=state.animation_speed;
     k_mutex_unlock(&rgb_rail_mutex);
     v[6]=ws2812_get_widget_brightness(); return 0;
 }
+int corne_v21_rgb_get(int32_t *v){return corne_rgb_get_with_timeout(v,K_FOREVER);}
+int corne_v21_rgb_try_get(int32_t *v){return corne_rgb_get_with_timeout(v,K_NO_WAIT);}
 /* Set the preferences as a single transaction under the existing RGB mutex.
  * Reuse rail reconciliation and the established persistence format. The
  * widget is separate and the peer ON/OFF sync already belongs to V20. */

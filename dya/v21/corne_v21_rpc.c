@@ -23,6 +23,8 @@
 #include <pb_encode.h>
 #include <proto/corne/v21/corne_v21.pb.h>
 #include "../corne_v21.h"
+#include "../corne_static_api.h"
+#include "../corne_extended_api.h"
 #include "corne_v21_sources.inc"
 
 /* Custom RPC response-buffer macros expand LOG_DBG in this translation unit. */
@@ -46,6 +48,25 @@ static int monitor_peer(unsigned mode) {
     if (!corne_split_peer_connected()) return -ENOTCONN;
     struct zmk_behavior_binding b={.behavior_dev=DEVICE_DT_NAME(DT_NODELABEL(rgb_ug)),
         .param1=CORNE_V21_MONITOR_TAG,.param2=mode};
+    struct zmk_behavior_binding_event ev={.position=0,.timestamp=k_uptime_get()};
+    return zmk_split_central_invoke_behavior(0,&b,ev,true);
+}
+static int radio_peer(int32_t value) {
+    if(!corne_split_peer_connected())return -ENOTCONN;
+    struct zmk_behavior_binding b={.behavior_dev=DEVICE_DT_NAME(DT_NODELABEL(rgb_ug)),.param1=CORNE_V21_RADIO_TAG,.param2=(uint32_t)value};
+    struct zmk_behavior_binding_event ev={.position=0,.timestamp=k_uptime_get()};
+    return zmk_split_central_invoke_behavior(0,&b,ev,true);
+}
+static int raw_peer(unsigned mode) {
+    if(!corne_split_peer_connected())return -ENOTCONN;
+    struct zmk_behavior_binding b={.behavior_dev=DEVICE_DT_NAME(DT_NODELABEL(rgb_ug)),.param1=CORNE_V21_RAW_TAG,.param2=mode};
+    struct zmk_behavior_binding_event ev={.position=0,.timestamp=k_uptime_get()};
+    return zmk_split_central_invoke_behavior(0,&b,ev,true);
+}
+static int style_peer(unsigned index,int32_t value) {
+    if(!corne_split_peer_connected())return -ENOTCONN;
+    if(corne_activity_sleep_transition())return -EBUSY;
+    struct zmk_behavior_binding b={.behavior_dev=DEVICE_DT_NAME(DT_NODELABEL(rgb_ug)),.param1=CORNE_V21_STYLE_TAG|index,.param2=(uint32_t)value};
     struct zmk_behavior_binding_event ev={.position=0,.timestamp=k_uptime_get()};
     return zmk_split_central_invoke_behavior(0,&b,ev,true);
 }
@@ -84,7 +105,7 @@ static int reset_dya_scope(const char *name) {
 }
 static int reset_scope(corne_v21_Response *r,unsigned mask) {
     // Deliberately scoped; never erase bonds, split identity, or unrelated settings.
-    if (!mask || (mask&~4095u)) return -EINVAL;
+    if (!mask || (mask&~65535u)) return -EINVAL;
     unsigned done=0; int rc=0;
     if (mask&1u) {
         for (unsigned i=0;i<corne_ht_count();i++) { rc=corne_ht_reset(i); if (rc) goto end; }
@@ -114,8 +135,7 @@ static int reset_scope(corne_v21_Response *r,unsigned mask) {
         if (rc) goto end;
     }
     if (mask&32u) {
-        int32_t actual;
-        rc=corne_v21_host_power(true,CONFIG_BT_CTLR_TX_PWR_DBM,&actual);
+        rc=corne_radio_save(0,CONFIG_BT_CTLR_TX_PWR_DBM);
         if (rc==-ENOTCONN) rc=0; /* no active override survives a disconnect */
         if (rc) goto end;
         done|=32;
@@ -156,9 +176,30 @@ static int reset_scope(corne_v21_Response *r,unsigned mask) {
         rc=corne_v21_watchdog_configure(0);
         if (rc) goto end;
         corne_v21_diag_capture(false,true);
+        corne_raw_capture(2);
+        rc=raw_peer(2);if(rc)goto end;
         rc=monitor_peer(0);
         if (rc) goto end;
         done|=2048;
+    }
+    if (mask&4096u) {
+        rc=corne_static_reset_all(); if (rc) goto end;
+        done|=4096u;
+    }
+    if (mask&8192u) {
+        rc=corne_pointer_reset(); if (rc) goto end;
+        done|=8192u;
+    }
+    if (mask&16384u) {
+        if(!corne_split_peer_connected()){rc=-ENOTCONN;goto end;}
+        rc=corne_style_reset();if(rc)goto end;
+        done|=16384u;rc=style_peer(255,0);if(rc)goto end;
+    }
+    if (mask&32768u) {
+        if(!corne_split_peer_connected()){rc=-ENOTCONN;goto end;}
+        rc=corne_radio_save(1,CONFIG_BT_CTLR_TX_PWR_DBM);if(rc)goto end;
+        rc=radio_peer(4);if(rc)goto end;
+        done|=32768u;
     }
 end:
     r->values_count=1; r->values[0]=done; return rc;
@@ -186,17 +227,20 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
     if ((q.op==9 || q.op==13) && q.index!=0 && corne_activity_sleep_transition()) {
         r->status=-EBUSY; return true;
     }
-    bool writes=q.op==4 || q.op==5 || q.op==7 || q.op==8 || q.op==12;
+    if (q.op>=14 && zmk_studio_core_get_lock_state()!=ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED) {
+        r->status=-EACCES; return true;
+    }
+    bool writes=q.op==27 || q.op==21 || q.op==16 || q.op==17 || q.op==19 || q.op==4 || q.op==5 || q.op==7 || q.op==8 || q.op==12;
     if (writes && (zmk_studio_core_get_lock_state()!=ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED ||
         zmk_activity_get_state()!=ZMK_ACTIVITY_ACTIVE || corne_activity_sleep_transition())) {
         r->status=-EBUSY; return true;
     }
     switch (q.op) {
     case 0: // Capabilities: protocol, counts, radio compiled defaults, supported reset mask.
-        r->values_count=9; r->values[0]=corne_ht_count();
+        r->values_count=10; r->values[9]=127; r->values[0]=corne_ht_count();
         r->values[1]=ARRAY_SIZE(corne_v21_sources); r->values[2]=37;
         r->values[3]=CONFIG_BT_CTLR_TX_PWR_DBM; r->values[4]=4;
-        r->values[5]=4095; r->values[6]=2; r->values[7]=IS_ENABLED(CONFIG_BT_CTLR_TX_PWR_DYNAMIC_CONTROL); // software monitor mode control, no auto-reset
+        r->values[5]=65535; r->values[6]=2; r->values[7]=IS_ENABLED(CONFIG_BT_CTLR_TX_PWR_DYNAMIC_CONTROL); // software monitor mode control, no auto-reset
         r->values[8]=15000;
         break;
     case 1: { // Status, cached values only; -1 means not yet known.
@@ -271,6 +315,63 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
         }
         break;
     }
+    case 14: // Actual compiled catalog counts (macro, dance, combo).
+        r->values_count=4;
+        for(unsigned k=0;k<3;k++)r->values[k]=corne_static_count(k);
+        r->values[3]=CORNE_STATIC_LIMIT;
+        break;
+    case 15: { // Effective, compiled or staged field; explicit read-only marker.
+        struct corne_static_field f;const char *target;unsigned state;
+        r->status=corne_static_get(q.index>>16,q.index&65535u,q.offset&65535u,q.offset>>16,&f,&target,&state);
+        if(r->status)break;
+        if(strlen(f.owner)>=sizeof(r->name)||(target&&strlen(target)>=sizeof(r->data.bytes))){r->status=-EOVERFLOW;break;}
+        snprintf(r->name,sizeof(r->name),"%s",f.owner);r->total=f.fields;r->offset=q.offset;
+        memcpy(r->values,f.v,f.count*sizeof(int32_t));r->values[f.count]=f.editable;r->values[f.count+1]=state;r->values_count=f.count+2;
+        if(target){r->data.size=strlen(target);memcpy(r->data.bytes,target,r->data.size);}
+        break;
+    }
+    case 16: // Stage one validated field. No native mutations until restart.
+        r->status=corne_static_set(q.index>>16,q.index&65535u,q.offset,q.values,q.values_count);break;
+    case 17: // Reset one field, or all fields of an action with offset 65535.
+        r->status=corne_static_reset(q.index>>16,q.index&65535u,q.offset);break;
+    case 18: // Pointer movement / scroll; offset 1 = compiled defaults.
+        r->status=corne_pointer_get(q.index,q.offset==1,r->values);
+        if(!r->status)r->values_count=CORNE_POINTER_VALUES;
+        break;
+    case 19:
+        if(q.values_count!=CORNE_POINTER_VALUES){r->status=-EINVAL;break;}
+        r->status=corne_pointer_set(q.index,q.values);
+        if(!r->status){r->status=corne_pointer_get(q.index,false,r->values);if(!r->status)r->values_count=CORNE_POINTER_VALUES;}
+        break;
+    case 20:
+        r->status=corne_style_get(q.offset==1,r->values);if(!r->status)r->values_count=CORNE_STYLE_COUNT;break;
+    case 21:
+        if((q.index>=CORNE_STYLE_COUNT&&q.index!=255)||q.offset>2||q.values_count!=(q.index==255?0:1)){r->status=-EINVAL;break;}
+        if(q.offset&&!corne_split_peer_connected()){r->status=-ENOTCONN;break;}
+        if(q.offset!=2)r->status=q.index==255?corne_style_reset():corne_style_set(q.index,q.values[0]);
+        if(!r->status&&q.offset)r->status=style_peer(q.index,q.index==255?0:q.values[0]);
+        break;
+    case 22: // Start one peer read; poll returned ticket, no background retry.
+        if(corne_activity_sleep_transition()){r->status=-EBUSY;break;}
+        if(!corne_split_peer_connected()){r->status=-ENOTCONN;break;}
+        r->status=corne_peer_read(q.index,r->values);if(!r->status)r->values_count=1;break;
+    case 23:
+        r->status=corne_peer_result(q.index,r->values);if(!r->status)r->values_count=5;break;
+    case 24: // Raw matrix lease control; stop and clear allowed during idle.
+        if(q.index>2||q.offset>1){r->status=-EINVAL;break;}
+        if(q.index==1&&corne_activity_sleep_transition()){r->status=-EBUSY;break;}
+        corne_raw_capture(q.index);if(q.offset)r->status=raw_peer(q.index);break;
+    case 25:
+        r->status=corne_raw_get(q.index,r->values);if(!r->status)r->values_count=5;break;
+    case 26: // Local host/split desired and actual; right split via peer page 7.
+        r->status=corne_radio_status(q.index,true,r->values);if(!r->status)r->values_count=4;break;
+    case 27: // Host(0), central split(1), peripheral split(2). Persist explicit request.
+        if(q.index>2||q.values_count!=1){r->status=-EINVAL;break;}
+        if(q.index==2){if(q.values[0]<0||q.values[0]>4){r->status=-ERANGE;break;}r->status=radio_peer(q.values[0]);}
+        else r->status=corne_radio_save(q.index,q.values[0]);
+        break;
+    case 28:
+        r->status=corne_stack_get(r->values);if(!r->status)r->values_count=4;break;
     default: r->status=-ENOTSUP; break;
     }
     return true;

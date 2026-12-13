@@ -11,6 +11,24 @@
 #define CORNE_V21_RGB_TAG 0xc2100000u
 #define CORNE_V21_RGB_MASK 0xfffe0000u
 #define CORNE_V21_MONITOR_TAG 0xc2120000u
+#define CORNE_V21_RADIO_TAG 0xc2150000u
+int corne_radio_status(unsigned i,bool live,int32_t *v);
+int corne_radio_save(unsigned i,int32_t value);
+int corne_radio_remote(int32_t value);
+#define CORNE_V21_RAW_TAG 0xc2140000u
+void corne_raw_capture(unsigned mode);
+void corne_raw_sample(unsigned i,bool active,bool debounced);
+int corne_raw_get(unsigned i,int32_t *v);
+int corne_stack_get(int32_t *v);
+int corne_peer_read(unsigned page,int32_t *out);
+int corne_peer_result(unsigned id,int32_t *out);
+int corne_v21_rgb_try_get(int32_t *v);
+#define CORNE_V21_STYLE_TAG 0xc2130000u
+#define CORNE_STYLE_COUNT 13u
+int corne_style_get(bool defaults,int32_t *v);
+int corne_style_set(unsigned i,int32_t value);
+int corne_style_reset(void);
+int corne_style_remote(unsigned i,int32_t value);
 static inline uint32_t corne_rgb_pack1(const int32_t *v) {
     return CORNE_V21_RGB_TAG | (uint32_t)v[0] | ((uint32_t)v[1]<<1) | ((uint32_t)v[5]<<7) | ((uint32_t)v[6]<<10);
 }
