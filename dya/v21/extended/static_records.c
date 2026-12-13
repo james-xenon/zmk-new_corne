@@ -8,6 +8,7 @@
 #include <zephyr/sys/util.h>
 #include <drivers/behavior.h>
 #include <zmk/keymap.h>
+#include <zmk/matrix.h>
 #include <stdio.h>
 #include <string.h>
 #include "corne_static_api.h"

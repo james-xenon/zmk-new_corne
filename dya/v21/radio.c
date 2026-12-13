@@ -16,10 +16,10 @@
 #include <zmk/ble.h>
 #endif
 #include "corne_v21.h"
-#define RADIO_COUNT (IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)?2:1)
+#define CORNE_RADIO_COUNT (IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)?2:1)
 #define RADIO_STOCK CONFIG_BT_CTLR_TX_PWR_DBM
 #define RADIO_UNKNOWN (-128)
-static atomic_t desired[RADIO_COUNT],applied[RADIO_COUNT],fallback[RADIO_COUNT],attempted[RADIO_COUNT],known[RADIO_COUNT],actual_known[RADIO_COUNT];
+static atomic_t desired[CORNE_RADIO_COUNT],applied[CORNE_RADIO_COUNT],fallback[CORNE_RADIO_COUNT],attempted[CORNE_RADIO_COUNT],known[CORNE_RADIO_COUNT],actual_known[CORNE_RADIO_COUNT];
 static atomic_t restored;
 K_MUTEX_DEFINE(radio_mutex);
 extern bool corne_activity_sleep_transition(void);
@@ -40,6 +40,7 @@ static struct bt_conn *link_get(unsigned kind){
 #endif
     struct pick p={.kind=kind};bt_conn_foreach(BT_CONN_TYPE_LE,choose,&p);return p.conn;
 }
+struct bt_conn *corne_radio_link_get(unsigned kind){return kind<CORNE_RADIO_COUNT?link_get(kind):NULL;}
 static int power(struct bt_conn *conn,bool write,int32_t requested,int32_t *actual){
 #if IS_ENABLED(CONFIG_BT_CTLR_TX_PWR_DYNAMIC_CONTROL)
     if(write&&!valid(requested))return -ERANGE;
@@ -79,7 +80,7 @@ static const char *const keys[]={"corne_radio1/a","corne_radio1/b"};
 static void auto_work(struct k_work *work){
     ARG_UNUSED(work);if(corne_activity_sleep_transition())return;
     k_mutex_lock(&radio_mutex,K_FOREVER);
-    for(unsigned i=0;i<RADIO_COUNT;i++)if(preference(i)!=RADIO_STOCK&&!atomic_get(&fallback[i])&&!atomic_get(&attempted[i])){
+    for(unsigned i=0;i<CORNE_RADIO_COUNT;i++)if(preference(i)!=RADIO_STOCK&&!atomic_get(&fallback[i])&&!atomic_get(&attempted[i])){
         int32_t actual;struct bt_conn *c=link_get(i);if(!c)continue;bt_conn_unref(c);
         atomic_set(&attempted[i],1);if(apply(i,true,preference(i),&actual))atomic_set(&fallback[i],1);
     }
@@ -88,31 +89,31 @@ static void auto_work(struct k_work *work){
 K_WORK_DEFINE(radio_auto,auto_work);
 static int load(const char *name,size_t len,settings_read_cb cb,void *arg){
     unsigned i=!strcmp(name,"a")?0:!strcmp(name,"b")?1:2;int32_t v;
-    if(i<RADIO_COUNT&&len==sizeof(v)&&cb(arg,&v,sizeof(v))==(ssize_t)sizeof(v)&&valid(v)){
+    if(i<CORNE_RADIO_COUNT&&len==sizeof(v)&&cb(arg,&v,sizeof(v))==(ssize_t)sizeof(v)&&valid(v)){
         atomic_set(&desired[i],v);atomic_set(&known[i],1);
     }return 0;
 }
-static int commit(void){atomic_set(&restored,1);for(unsigned i=0;i<RADIO_COUNT;i++)if(preference(i)!=RADIO_STOCK){k_work_submit(&radio_auto);break;}return 0;}
+static int commit(void){atomic_set(&restored,1);for(unsigned i=0;i<CORNE_RADIO_COUNT;i++)if(preference(i)!=RADIO_STOCK){k_work_submit(&radio_auto);break;}return 0;}
 SETTINGS_STATIC_HANDLER_DEFINE(corne_radio_v21,"corne_radio1",NULL,load,commit,NULL);
 static void connected(struct bt_conn *conn,uint8_t err){
-    if(err)return;int i=link_kind(conn);if(i<0||(unsigned)i>=RADIO_COUNT)return;
+    if(err)return;int i=link_kind(conn);if(i<0||(unsigned)i>=CORNE_RADIO_COUNT)return;
     atomic_clear(&actual_known[i]);
     if(atomic_get(&restored)&&preference(i)!=RADIO_STOCK&&!atomic_get(&fallback[i])&&!atomic_get(&attempted[i]))k_work_submit(&radio_auto);
 }
 static void disconnected(struct bt_conn *conn,uint8_t reason){
-    ARG_UNUSED(reason);int i=link_kind(conn);if(i<0||(unsigned)i>=RADIO_COUNT)return;
+    ARG_UNUSED(reason);int i=link_kind(conn);if(i<0||(unsigned)i>=CORNE_RADIO_COUNT)return;
     atomic_clear(&actual_known[i]);
     if(atomic_get(&attempted[i]))atomic_set(&fallback[i],1);
 }
 BT_CONN_CB_DEFINE(corne_radio_callbacks)={.connected=connected,.disconnected=disconnected};
 int corne_radio_status(unsigned i,bool live,int32_t *v){
-    if(i>=RADIO_COUNT)return -ERANGE;
+    if(i>=CORNE_RADIO_COUNT)return -ERANGE;
     if(live){int32_t actual;k_mutex_lock(&radio_mutex,K_FOREVER);int rc=apply(i,false,0,&actual);if(rc)atomic_clear(&actual_known[i]);k_mutex_unlock(&radio_mutex);}
     v[0]=preference(i);v[1]=atomic_get(&actual_known[i])?atomic_get(&applied[i]):RADIO_UNKNOWN;
     v[2]=RADIO_STOCK;v[3]=atomic_get(&fallback[i]);return 0;
 }
 int corne_radio_save(unsigned i,int32_t value){
-    if(i>=RADIO_COUNT||!valid(value))return -ERANGE;
+    if(i>=CORNE_RADIO_COUNT||!valid(value))return -ERANGE;
     if(corne_activity_sleep_transition())return -EBUSY;
     k_mutex_lock(&radio_mutex,K_FOREVER);int32_t prev=preference(i),actual;int rc;
     /* Apply first and require controller response; save only after success.

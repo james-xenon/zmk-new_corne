@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT. On-demand, read-only split status; no CCC,
  * advertising, retries, periodic polling or extra connection. */
 #include <zephyr/kernel.h>
+#include <string.h>
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/bluetooth/gatt.h>
@@ -8,6 +9,7 @@
 #include <zephyr/sys/util.h>
 #include <zmk/corne_v18_limits.h>
 #include "corne_v21.h"
+#include "corne_final_api.h"
 #define CORNE_UUID(page) BT_UUID_128_ENCODE(0x6d2ae621,0x4ca0,0x46ae,0x9a33,0x2c6e21000000ULL+(page))
 #define CORNE_UUID_PTR(page) BT_UUID_DECLARE_128(CORNE_UUID(page))
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
@@ -31,7 +33,7 @@ static uint8_t read_result(struct bt_conn *conn,uint8_t err,struct bt_gatt_read_
     k_spin_unlock(&read_lock,k);return BT_GATT_ITER_STOP;
 }
 int corne_peer_read(unsigned page,int32_t *out){
-    if(page>9&&(page<16||page>50))return -ERANGE;
+    if(page>13&&(page<16||page>50))return -ERANGE;
     k_mutex_lock(&read_mutex,K_FOREVER);k_spinlock_key_t k=k_spin_lock(&read_lock);
     if(status==-EINPROGRESS){k_spin_unlock(&read_lock,k);k_mutex_unlock(&read_mutex);return -EBUSY;}
     if(++ticket>INT32_MAX)ticket=1;out[0]=ticket;selected_page=page;status=-EINPROGRESS;k_spin_unlock(&read_lock,k);
@@ -60,6 +62,9 @@ static ssize_t peer_page(struct bt_conn *conn,const struct bt_gatt_attr *attr,vo
     else if(page==7){corne_radio_status(0,false,v);}
     else if(page==8){corne_stack_get(v);}
     else if(page==9){corne_widget_policy_get(0,v);}
+    else if(page==10||page==13){int32_t a[6];if(corne_queue_status(0,a))return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);if(page==10)memcpy(v,a,4*sizeof(int32_t));else{v[0]=a[4];v[1]=a[5];v[2]=CORNE_SERVICE_SCHEMA;}}
+    else if(page==11){int32_t a[12];corne_link_status(0,a);v[0]=a[2];v[1]=a[3];v[2]=a[4];v[3]=a[8];}
+    else if(page==12){corne_recovery_peer_status(v);}
     else if(page>=16&&page<=50){int32_t a[5];if(corne_raw_get(page-16,a))return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);for(unsigned i=0;i<4;i++)v[i]=a[i];}
     else return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
     uint8_t data[16];for(unsigned i=0;i<4;i++)sys_put_le32((uint32_t)v[i],data+4*i);
@@ -70,7 +75,7 @@ static ssize_t peer_page(struct bt_conn *conn,const struct bt_gatt_attr *attr,vo
  * count is bounded by the Corne matrix (5 rows x 7 columns). */
 BT_GATT_SERVICE_DEFINE(corne_v21_readback,
     BT_GATT_PRIMARY_SERVICE(CORNE_UUID_PTR(255)),
-    CORNE_PAGE(0) CORNE_PAGE(1) CORNE_PAGE(2) CORNE_PAGE(3) CORNE_PAGE(4) CORNE_PAGE(5) CORNE_PAGE(6) CORNE_PAGE(7) CORNE_PAGE(8) CORNE_PAGE(9)
+    CORNE_PAGE(0) CORNE_PAGE(1) CORNE_PAGE(2) CORNE_PAGE(3) CORNE_PAGE(4) CORNE_PAGE(5) CORNE_PAGE(6) CORNE_PAGE(7) CORNE_PAGE(8) CORNE_PAGE(9) CORNE_PAGE(10) CORNE_PAGE(11) CORNE_PAGE(12) CORNE_PAGE(13)
     CORNE_PAGE(16) CORNE_PAGE(17) CORNE_PAGE(18) CORNE_PAGE(19) CORNE_PAGE(20) CORNE_PAGE(21) CORNE_PAGE(22)
     CORNE_PAGE(23) CORNE_PAGE(24) CORNE_PAGE(25) CORNE_PAGE(26) CORNE_PAGE(27) CORNE_PAGE(28) CORNE_PAGE(29)
     CORNE_PAGE(30) CORNE_PAGE(31) CORNE_PAGE(32) CORNE_PAGE(33) CORNE_PAGE(34) CORNE_PAGE(35) CORNE_PAGE(36)

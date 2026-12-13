@@ -165,6 +165,8 @@ def plan(base,role):
         info={}
     from install_v21_extended import extend_plan
     cm=extend_plan(base,role,edits,cm)
+    from install_v21_final import extend_final_plan
+    cm=extend_final_plan(base,role,edits,cm)
     put(cmake,cm)
     return edits,info
 

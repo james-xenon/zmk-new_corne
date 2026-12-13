@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "corne_static_api.h"
+#include <zmk/matrix.h>
 unsigned corne_combo_count(void){return ARRAY_SIZE(combos);}
 int corne_combo_field(unsigned i,unsigned f,struct corne_static_field *out,const int32_t *set){
     if(i>=ARRAY_SIZE(combos)||f>1)return -ENOENT;
