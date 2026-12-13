@@ -42,8 +42,13 @@ def extend_v22_plan(base,role,edits,cm):
         put(p,(SRC/n).read_bytes())
     copy('corne_v22.h',src/'corne_v22.h')
     copy('resources.c',src/'corne_resources.c')
-    # No V22 hooks into main.c, ble.c, behavior.c or the Zephyr settings
-    # loader. All new services are entered only after native startup.
+    # Validate stored indexes on the existing settings-load path only.
+    if role=='left':
+        from port_v22_settings import guard_keymap, guard_ble
+        keymap=src/'keymap.c'
+        ble=src/'ble.c'
+        put(keymap,guard_keymap(read(keymap)))
+        put(ble,guard_ble(read(ble)))
     p=src/'behaviors/behavior_rgb_underglow.c'
     s=once(read(p),'#include "../corne_final_api.h"','#include "../corne_final_api.h"\n#include "../corne_v22.h"')
     s=once(s,'    if (binding->param1 == CORNE_V21_POLICY_TAG) {','''    if ((binding->param1&0xffff0000u)==CORNE_FLASH_TAG) {

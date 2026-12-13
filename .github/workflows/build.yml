@@ -21,7 +21,7 @@ jobs:
         run: |
           set -eu
           python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2'
-          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py tests/test_v18_host.py tests/test_v18_5_host.py tests/test_v20_host.py tests/test_v21_host.py tests/test_v21_3_host.py tests/test_v21_4_host.py tests/test_v21_5_host.py tests/test_v22_host.py; do
+          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py tests/test_v18_host.py tests/test_v18_5_host.py tests/test_v20_host.py tests/test_v21_host.py tests/test_v21_3_host.py tests/test_v21_4_host.py tests/test_v21_5_host.py tests/test_v22_host.py tests/test_v22_settings_host.py; do
             python3 "$test"
           done
 
@@ -73,6 +73,11 @@ jobs:
           else
             echo "base_dir=${GITHUB_WORKSPACE}" >> "$GITHUB_ENV"
           fi
+
+          # The reset images use the stock board/shield without Corne's extra module.
+          case "$shield" in
+            settings_reset) zmk_load_arg="" ;;
+          esac
 
           if [ -n "${snippet}" ]; then
             extra_west_args="-S \"${snippet}\""
@@ -153,6 +158,7 @@ jobs:
           key: ${{ runner.os }}-corne-v20-clean-stock-${{ env.zephyr_version }}-${{ hashFiles('config/west.yml') }}
 
       - name: Install integrated Corne sources and hardware fixes
+        if: ${{ contains(matrix.shield, 'eyelash_corne') }}
         shell: sh -e {0}
         env:
           BASE_DIR: ${{ env.base_dir }}
@@ -555,6 +561,25 @@ jobs:
           name: dya-audit-v21
           path: ${{ env.build_dir }}-dya-audit
           if-no-files-found: warn
+
+      - name: Verify unmodified Settings Reset firmware
+        if: ${{ matrix.shield == 'settings_reset' }}
+        shell: sh -e {0}
+        env:
+          BASE_DIR: ${{ env.base_dir }}
+          BUILD_DIR: ${{ env.build_dir }}
+        run: |
+          set -eu
+          cfg="$BUILD_DIR/zephyr/.config"
+          grep -Fxq 'CONFIG_SETTINGS=y' "$cfg"
+          grep -Fxq 'CONFIG_ZMK_SETTINGS_RESET_ON_START=y' "$cfg"
+          if grep -Fxq 'CONFIG_ZMK_BLE=y' "$cfg"; then
+            echo "ERROR: reset build has Bluetooth enabled." >&2
+            exit 1
+          fi
+          git -C "$BASE_DIR/zmk" diff --exit-code HEAD --ignore-submodules=all --
+          git -C "$BASE_DIR/zephyr" diff --exit-code HEAD --ignore-submodules=all --
+          test ! -e "$BASE_DIR/zmk/app/src/corne_final_recovery.c"
 
       - name: Rename artifacts
         shell: sh -e {0}
