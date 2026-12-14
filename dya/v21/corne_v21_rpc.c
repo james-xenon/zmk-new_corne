@@ -22,6 +22,7 @@
 #include <pb_decode.h>
 #include <pb_encode.h>
 #include <proto/corne/v21/corne_v21.pb.h>
+#include "corne_build_version.h"
 #include "../corne_v21.h"
 #include "../corne_v22.h"
 #include "../corne_static_api.h"
@@ -65,17 +66,12 @@ static int raw_peer(unsigned mode) {
 static int style_peer(unsigned index,int32_t value) {
     if(!corne_split_peer_connected())return -ENOTCONN;
     if(corne_activity_sleep_transition())return -EBUSY;
-    struct zmk_behavior_binding b={.behavior_dev=DEVICE_DT_NAME(DT_NODELABEL(rgb_ug)),.param1=CORNE_V21_STYLE_TAG|index,.param2=(uint32_t)value};
-    struct zmk_behavior_binding_event ev={.position=0,.timestamp=k_uptime_get()};
-    return zmk_split_central_invoke_behavior(0,&b,ev,true);
+    return corne_peer_command(CORNE_CONTROL_STYLE,index,&value,0);
 }
 static int policy_peer(const int32_t *v){
     if(!corne_split_peer_connected())return -ENOTCONN;
     if(corne_activity_sleep_transition())return -EBUSY;
-    struct zmk_behavior_binding b={.behavior_dev=DEVICE_DT_NAME(DT_NODELABEL(rgb_ug)),
-        .param1=CORNE_V21_POLICY_TAG,.param2=(uint32_t)v[0]|((uint32_t)v[1]<<1)|((uint32_t)v[2]<<7)};
-    struct zmk_behavior_binding_event ev={.position=0,.timestamp=k_uptime_get()};
-    return zmk_split_central_invoke_behavior(0,&b,ev,true);
+    return corne_peer_command(CORNE_CONTROL_POLICY,0,v,0);
 }
 static int get_hold(corne_v21_Response *r,unsigned index,bool defaults) {
     struct corne_ht_values value; const char *name,*hold,*tap;
@@ -269,8 +265,11 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
         r->status=-EACCES; return true;
     }
     bool writes=q.op==30 || q.op==32 || q.op==34 || q.op==35 || q.op==36 || q.op==38 || q.op==27 || q.op==21 || q.op==16 || q.op==17 || q.op==19 || q.op==4 || q.op==5 || q.op==7 || q.op==8 || q.op==12 || q.op==42 || q.op==43 || q.op==46 || q.op==47;
+    bool lighting_write=q.op==7||q.op==21||q.op==30||q.op==46||q.op==47;
+    enum zmk_activity_state activity=zmk_activity_get_state();
     if (writes && (zmk_studio_core_get_lock_state()!=ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED ||
-        zmk_activity_get_state()!=ZMK_ACTIVITY_ACTIVE || corne_activity_sleep_transition())) {
+        (activity!=ZMK_ACTIVITY_ACTIVE&&!(lighting_write&&activity==ZMK_ACTIVITY_IDLE)) ||
+        corne_activity_sleep_transition())) {
         r->status=-EBUSY; return true;
     }
     if(writes && q.op!=36 && q.op!=38 && !(q.op==8&&q.index==CORNE_RESET_ALL) && corne_recovery_pending()){
@@ -504,6 +503,11 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
         r->values_count=7;r->values[0]=CORNE_V22_REVISION;r->values[1]=CORNE_RUNTIME_HT_SLOTS;
         r->values[2]=corne_runtime_ht_target_count();r->values[3]=CORNE_FLASH_PROFILES;
         r->values[4]=CORNE_FLASH_FIELDS;r->values[5]=2;r->values[6]=5;break;
+    case 49: // Read-only cache change detector; no settings writes.
+        if(q.index||q.offset||q.values_count){r->status=-EINVAL;break;}
+        r->status=corne_cache_stamp(r->values);
+        if(!r->status){r->values_count=4;snprintf(r->name,sizeof(r->name),"%s",CORNE_CONFIG_VERSION);}
+        break;
     default: r->status=-ENOTSUP; break;
     }
     return true;

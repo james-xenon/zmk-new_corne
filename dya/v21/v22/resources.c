@@ -133,3 +133,33 @@ void corne_resources_cpu(unsigned mode,int32_t *v){
     k_mutex_unlock(&cpu_lock);
 #endif
 }
+
+#if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+#include <zephyr/sys/crc.h>
+/* A cache stamp of the actual persistent settings partition. Never export
+ * its contents. Two independent rolling checksums detect accidental
+ * changes; they are NOT authentication. Held settings_lock prevents an
+ * overlapping settings write. A busy lock simply disables cache reuse. */
+int corne_config_stamp(int32_t *v){
+    extern struct k_mutex settings_lock;
+    if(k_mutex_lock(&settings_lock,K_NO_WAIT))return -EBUSY;
+    const struct flash_area *fa=NULL;
+    int rc=flash_area_open(FIXED_PARTITION_ID(storage_partition),&fa);
+    static uint8_t buf[128];
+    uint32_t crc=0,fnv=2166136261u,size=0;
+    if(!rc){
+        size=fa->fa_size;
+        for(uint32_t off=0;off<size;){
+            size_t len=MIN(sizeof(buf),size-off);
+            rc=flash_area_read(fa,off,buf,len);if(rc)break;
+            crc=crc32_ieee_update(crc,buf,len);
+            for(size_t j=0;j<len;j++)fnv=(fnv^buf[j])*16777619u;
+            off+=len;
+        }
+        flash_area_close(fa);
+    }
+    k_mutex_unlock(&settings_lock);
+    if(!rc){v[0]=(int32_t)crc;v[1]=(int32_t)fnv;v[2]=(int32_t)size;v[3]=1;}
+    return rc;
+}
+#endif

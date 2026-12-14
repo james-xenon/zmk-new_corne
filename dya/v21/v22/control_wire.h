@@ -13,7 +13,9 @@ struct corne_control_record {
 };
 static inline int corne_control_encode(uint8_t *p,unsigned kind,unsigned profile,
                                        const int32_t *v,uint32_t reset_id){
-    if(kind<CORNE_CONTROL_RESET||kind>CORNE_CONTROL_RGB||profile>=CORNE_FLASH_PROFILES)return -EINVAL;
+    if(kind<CORNE_CONTROL_RESET||kind>CORNE_CONTROL_POLICY)return -EINVAL;
+    if((kind==CORNE_CONTROL_FLASH||kind==CORNE_CONTROL_FLASH_RESET)&&profile>=CORNE_FLASH_PROFILES)return -EINVAL;
+    if(kind!=CORNE_CONTROL_FLASH&&kind!=CORNE_CONTROL_FLASH_RESET&&kind!=CORNE_CONTROL_STYLE&&profile)return -EINVAL;
     memset(p,0,CORNE_CONTROL_SIZE);p[0]=0xc4;p[1]=kind;p[2]=profile;
     switch(kind){
     case CORNE_CONTROL_RESET:
@@ -32,6 +34,14 @@ static inline int corne_control_encode(uint8_t *p,unsigned kind,unsigned profile
         break;
     case CORNE_CONTROL_FLASH_RESET:
         break;
+    case CORNE_CONTROL_STYLE:
+        if(!v||((profile!=255)&&(profile>=13||v[0]<0||
+            (profile<8?v[0]>0xffffff:profile<12?v[0]>2000:v[0]<1||v[0]>4)))||
+            (profile==255&&v[0]!=0))return -ERANGE;
+        sys_put_le32(v[0],p+4);break;
+    case CORNE_CONTROL_POLICY:
+        if(!v||v[0]<0||v[0]>1||v[1]<1||v[1]>60||v[2]<0||v[2]>1)return -ERANGE;
+        p[4]=v[0];p[5]=v[1];p[6]=v[2];break;
     case CORNE_CONTROL_RGB:
         if(profile||!v||!corne_rgb_valid(v))return -ERANGE;
         p[4]=v[0];p[5]=v[1];sys_put_le16(v[2],p+6);
@@ -54,6 +64,8 @@ static inline int corne_control_decode(const uint8_t *p,struct corne_control_rec
         }
         break;
     case CORNE_CONTROL_FLASH_RESET:break;
+    case CORNE_CONTROL_STYLE:r->v[0]=(int32_t)sys_get_le32(p+4);break;
+    case CORNE_CONTROL_POLICY:r->v[0]=p[4];r->v[1]=p[5];r->v[2]=p[6];break;
     case CORNE_CONTROL_RGB:
         r->v[0]=p[4];r->v[1]=p[5];r->v[2]=sys_get_le16(p+6);
         for(unsigned i=3;i<=6;i++)r->v[i]=p[5+i];

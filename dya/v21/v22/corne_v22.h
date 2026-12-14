@@ -30,6 +30,10 @@ bool corne_flash_valid(unsigned profile,const int32_t *v);
 #define CORNE_CONTROL_FLASH 2u
 #define CORNE_CONTROL_FLASH_RESET 3u
 #define CORNE_CONTROL_RGB 4u
+#define CORNE_CONTROL_STYLE 5u
+#define CORNE_CONTROL_POLICY 6u
+int corne_config_stamp(int32_t *v);
+int corne_cache_stamp(int32_t *v);
 #define CORNE_CONTROL_SIZE 20u
 #define CORNE_CONTROL_MAGIC 0x434f5234u
 #define CORNE_FACTORY_ID_MASK 0x3fffffffu

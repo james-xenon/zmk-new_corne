@@ -208,11 +208,19 @@ GATT_STUB=r"""
 #define K_THREAD_DEFINE(...)
 #define BT_CONN_TYPE_LE 1
 #define BT_GATT_ITER_STOP 0
+#define BT_ATT_ERR_AUTHENTICATION 0x05
+#define BT_ATT_ERR_INSUFFICIENT_ENCRYPTION 0x0f
+#define BT_ATT_ERR_ATTRIBUTE_NOT_FOUND 0x0a
 #define CORNE_UUID(page) (page)
 typedef int atomic_t;
 static int atomic_get(const atomic_t *p){return *p;}
 static void atomic_set(atomic_t *p,int v){*p=v;}
 static void atomic_clear(atomic_t *p){*p=0;}
+static bool atomic_cas(atomic_t *p,int old,int next){if(*p!=old)return false;*p=next;return true;}
+struct k_spinlock {int held;};typedef int k_spinlock_key_t;
+static int k_spin_lock(struct k_spinlock *p){assert(!p->held);p->held=1;return 0;}
+static void k_spin_unlock(struct k_spinlock *p,int k){assert(p->held);p->held=0;}
+int corne_config_stamp(int32_t *v){v[0]=42;return 0;}
 static int k_mutex_lock(int *p,int t){return 0;}
 static void k_mutex_unlock(int *p){}
 static void k_sem_give(int *s){*s=1;}
@@ -243,7 +251,7 @@ static int bt_gatt_read(struct bt_conn *c,struct bt_gatt_read_params *p){
  uint8_t data[16]={0};
  if(p->by_uuid.uuid->page==59){
   sys_put_le32(wrong_descriptor?0:CORNE_CONTROL_MAGIC,data);
-  sys_put_le32(1,data+4);sys_put_le32(20,data+8);
+  sys_put_le32(1,data+4);sys_put_le32(20,data+8);sys_put_le32(1,data+12);
  }else {sys_put_le32(77,data);sys_put_le32(2,data+4);}
  p->by_uuid.start_handle=95;
  p->func(c,0,p,data,sizeof data);return 0;
@@ -279,7 +287,21 @@ int main(void){
  assert(control_send(&connected,p)==-EBUSY);
  late_read->func(&connected,1,late_read,NULL,0);read_mode=0;
  assert(!control_read_page(&connected,12)&&control_values[0]==77&&control_values[1]==2);
- puts("V24 transport: descriptor/MTU checks, accepted and rejected writes, late callback ownership, timeout and readback");
+ int32_t result[5]={0};assert(!corne_peer_read(8,result));unsigned id=result[0];
+ assert(corne_peer_result(id,result)==-EINPROGRESS);
+ assert(corne_peer_read(9,result)==-EBUSY&&atomic_get(&control_job_busy));
+ assert(control_job.async_read&&!control_job.write);control_step();
+ assert(!corne_peer_result(id,result)&&result[0]==8&&result[1]==77&&!atomic_get(&control_job_busy));
+ assert(corne_peer_result(id+1,result)==-ENOENT);
+ read_mode=2;assert(!corne_peer_read(1,result));id=result[0];control_step();
+ assert(corne_peer_result(id,result)==-ETIMEDOUT);
+ assert(corne_peer_read(2,result)==-EBUSY); /* late callback owns its params */
+ late_read->func(&connected,0,late_read,NULL,0);read_mode=0;
+ assert(!corne_peer_read(2,result));id=result[0];control_step();
+ assert(!corne_peer_result(id,result)&&result[0]==2);
+ int32_t style=0xabcdef;assert(!corne_control_encode(p,CORNE_CONTROL_STYLE,3,&style,0));
+ assert(!control_send(&connected,p));
+ puts("V25 transport: single-lane public tickets; descriptor/MTU checks, writes, timeout and late callback ownership");
 }
 """
 SERVER_STUB=r"""
@@ -310,6 +332,8 @@ bool corne_activity_remote_allowed(void){return allowed;}
 bool corne_recovery_pending(void){return reset_busy;}
 int corne_recovery_receive(uint32_t id){requests++;last_kind=CORNE_CONTROL_RESET;reset_id=id;return result_error;}
 int corne_rgb_remote(const int32_t *v){requests++;last_kind=CORNE_CONTROL_RGB;memcpy(received,v,sizeof received);return result_error;}
+int corne_style_remote(unsigned index,int32_t value){requests++;last_kind=CORNE_CONTROL_STYLE;last_profile=index;received[0]=value;return result_error;}
+int corne_widget_policy_remote(uint32_t packed){requests++;last_kind=CORNE_CONTROL_POLICY;received[0]=packed;return result_error;}
 int corne_flash_remote_record(unsigned profile,const int32_t *v,bool reset){requests++;last_kind=reset?CORNE_CONTROL_FLASH_RESET:CORNE_CONTROL_FLASH;last_profile=profile;memcpy(received,v,sizeof received);return result_error;}
 """
 SERVER_TEST=r"""
@@ -329,7 +353,12 @@ int main(void){
  result_error=-EBUSY;assert(control_receive(&c,&a,p,20,0,0)==-0x80);
  result_error=0;assert(!corne_control_encode(p,CORNE_CONTROL_RESET,0,NULL,1234));
  assert(control_receive(&c,&a,p,20,0,0)==20&&last_kind==CORNE_CONTROL_RESET&&reset_id==1234);
- puts("V24 right GATT: encrypted ordinary writes only, complete records, invalid/busy rejection and reset dispatch");
+ int32_t color=0x112233;assert(!corne_control_encode(p,CORNE_CONTROL_STYLE,3,&color,0));
+ assert(control_receive(&c,&a,p,20,0,0)==20&&last_kind==CORNE_CONTROL_STYLE&&last_profile==3&&received[0]==color);
+ int32_t policy[]={1,15,0};assert(!corne_control_encode(p,CORNE_CONTROL_POLICY,0,policy,0));
+ assert(control_receive(&c,&a,p,20,0,0)==20&&last_kind==CORNE_CONTROL_POLICY&&received[0]==31);
+ assert(corne_control_encode(p,CORNE_CONTROL_STYLE,13,&color,0)==-ERANGE);
+ puts("V25 right GATT: encrypted ordinary writes; reset, profiles, style and policy dispatch");
 }
 """
 

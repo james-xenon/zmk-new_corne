@@ -1,0 +1,21 @@
+tests/test_v12_host.py: PASS
+tests/test_v13_host.py: PASS
+tests/test_v14_host.py: PASS
+tests/test_v15_host.py: PASS
+tests/test_v16_host.py: PASS
+tests/test_v17_host.py: PASS
+tests/test_v18_host.py: PASS
+tests/test_v18_5_host.py: PASS
+tests/test_v20_host.py: PASS
+tests/test_v21_host.py: PASS
+tests/test_v21_3_host.py: PASS
+tests/test_v21_4_host.py: PASS
+tests/test_v21_5_host.py: PASS
+tests/test_v22_host.py: PASS
+tests/test_v22_settings_host.py: PASS
+tests/test_v22_flash_package.py: PASS
+tests/test_v23_host.py: PASS
+tests/test_v23_direct_host.py: PASS
+tests/test_v24_host.py: PASS
+tests/test_v25_host.py: PASS
+Host only; no target ARM build or physical BLE test.
