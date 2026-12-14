@@ -255,14 +255,22 @@ class Tests(unittest.TestCase):
             for sym in syms:
                 with self.assertRaises(ValueError):
                     package.profile_check(c.replace("CONFIG_"+sym+"=y\n",""),target,"direct_display")
-            for sym in ("LVGL","LV_FONT_MONTSERRAT_18","NICE_VIEW_WIDGET_STATUS"):
+            for sym in ("LVGL","NICE_VIEW_WIDGET_STATUS","ZMK_DISPLAY_STATUS_SCREEN_CUSTOM"):
                 with self.assertRaises(ValueError):package.profile_check(c+"CONFIG_"+sym+"=y\n",target,"direct_display")
+            # Inert Zephyr defaults from the real failed packaging run:
+            package.profile_check(c+"CONFIG_LV_FONT_MONTSERRAT_14=y\nCONFIG_LV_USE_CANVAS=y\nCONFIG_LV_USE_IMG=y\n",target,"direct_display")
+            fixture=ROOT/"tests/fixtures/v23_direct"/("left.config" if target.endswith("_left") else "right.config")
+            package.profile_check(fixture.read_text(),target,"direct_display")
         with tempfile.TemporaryDirectory() as td:
             p=Path(td);m=p/"zmk.map"
             ok="corne_direct.c.obj\ncorne_direct_render.c.obj\nls0xx.c.obj\nzmk_display_init\n"
             m.write_text(ok);package.linked_display_check(p,"direct_display")
-            m.write_text(ok+"LOAD modules/lvgl/libmodules__lvgl.a\n")
-            with self.assertRaises(ValueError):package.linked_display_check(p,"direct_display")
+            for extra in ("LOAD modules/lvgl/libmodules__lvgl.a\n",
+                          "LOAD modules/gui/libmodules__lvgl.a\n",
+                          " .rodata.lv_font_montserrat_14\n",
+                          "                0x00044000                lv_init\n"):
+                m.write_text(ok+extra)
+                with self.assertRaises(ValueError):package.linked_display_check(p,"direct_display")
             m.write_text(ok.replace("ls0xx.c.obj",""))
             with self.assertRaises(ValueError):package.linked_display_check(p,"direct_display")
 

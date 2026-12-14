@@ -12,6 +12,7 @@ import subprocess
 
 APP_START = 0x26000
 LEGACY_END = 0xAD000
+RELEASE_BUDGET = 500 * 1024  # Maximum padded application bytes, not UF2 container size.
 APP_END = 0xEC000
 FAMILY = 0xADA52840
 MAGIC = (0x0A324655, 0x9E5D5157, 0x0AB16F30)
@@ -83,9 +84,14 @@ def profile_check(config, target, profile):
         else:
             require(all(enabled(x) for x in ("SHIELD_NICE_VIEW","ZMK_DISPLAY","DISPLAY","LS0XX","CORNE_DIRECT_DISPLAY")),
                     "direct renderer or physical nice_view driver missing")
-            require(not any(enabled(x) for x in display[3:]), "stock LVGL widget still enabled")
-            require(not any(re.match(r"CONFIG_LV_FONT_.*=y$",x) for x in cfg),
-                    "LVGL font enabled")
+            # Zephyr 3.5 can expose default LV_* choices even when the
+            # top-level LVGL library is not built. Those are inert, as
+            # observed in both actual V23.2 final Kconfigs.
+            require(not any(enabled(x) for x in
+                            ("LVGL","NICE_VIEW_WIDGET_STATUS","ZMK_DISPLAY_STATUS_SCREEN_CUSTOM")),
+                    "stock LVGL widget still enabled")
+            # linked_display_check() verifies actual linker input/symbols;
+            # never infer a linked font from a default Kconfig choice.
             require(enabled("ZMK_WPM")==target.endswith("_left"), "original WPM role policy changed")
         require(not enabled("ZMK_DISPLAY_BLANK_ON_IDLE"), "stock display idle policy changed")
         require(not enabled("ZMK_BACKLIGHT"), "separate PWM backlight unexpectedly enabled")
@@ -98,7 +104,9 @@ def linked_display_check(z, profile):
     m=path.read_text()
     require(all(x in m for x in ("corne_direct.c.obj","corne_direct_render.c.obj","ls0xx.c.obj","zmk_display_init")),
             "direct display not linked")
-    require(not re.search(r"(?m)^LOAD .*[/]lvgl[/]",m) and "lv_font_montserrat" not in m and "lv_font_unscii" not in m,
+    require(not re.search(r"(?m)^LOAD .*?(?:[/]lvgl[/]|libmodules__lvgl\.a)",m)
+            and not re.search(r"\blv_font_(?:montserrat|unscii)\w*\b",m)
+            and not re.search(r"(?m)^\s*0x[0-9a-fA-F]+\s+lv_init\s*$",m),
             "LVGL library or original font is still linked")
 
 def inspect(build, target, profile, commit):
@@ -117,6 +125,9 @@ def inspect(build, target, profile, commit):
         "legacy_uf2_limit_exclusive":f"0x{LEGACY_END:X}",
         "legacy_uf2_compatible":end<=LEGACY_END,
         "legacy_headroom_bytes":LEGACY_END-end,
+        "release_budget_bytes":RELEASE_BUDGET,
+        "release_budget_compatible":end-APP_START<=RELEASE_BUDGET,
+        "release_headroom_bytes":RELEASE_BUDGET-(end-APP_START),
         "settings_start":f"0x{APP_END:X}",
         "v22_baseline_binary_bytes":BASELINE[target],
         "binary_savings_vs_v22_bytes":BASELINE[target]-len(binary),
@@ -162,6 +173,11 @@ def publish(build,audit,out,target,profile,commit):
     require(saved==report,"candidate changed after size audit")
     require(report["legacy_uf2_compatible"],
             "V23 exceeds UF2 0.6.0 limit. No flash artifact will be published.")
+    require(report["release_budget_compatible"],
+            "V23.4 exceeds the 500 KiB release budget. "
+            f"Padded application: {report['uf2_payload_bytes']} bytes; "
+            f"maximum: {RELEASE_BUDGET} bytes. "
+            "No flash artifact will be published.")
     require(not out.exists(),"artifact directory already exists")
     with tempfile.TemporaryDirectory(prefix="v23-publish-",dir=out.parent) as td:
         stage=Path(td)/"artifacts"

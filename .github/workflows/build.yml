@@ -342,16 +342,15 @@ jobs:
           for symbol in SHIELD_NICE_VIEW ZMK_DISPLAY DISPLAY LS0XX CORNE_DIRECT_DISPLAY; do
             grep -Fqx "CONFIG_${symbol}=y" "$config_file"
           done
-          for symbol in LVGL NICE_VIEW_WIDGET_STATUS ZMK_DISPLAY_STATUS_SCREEN_CUSTOM LV_USE_CANVAS LV_USE_IMG; do
+          # LV_* default choices may remain visible with LVGL disabled.
+          # Reject the actual library/widget and rely on the linker audit
+          # in package_v23.py for proof that no font code is linked.
+          for symbol in LVGL NICE_VIEW_WIDGET_STATUS ZMK_DISPLAY_STATUS_SCREEN_CUSTOM; do
             if grep -Fqx "CONFIG_${symbol}=y" "$config_file"; then
               echo "ERROR: old LVGL widget ${symbol} is enabled." >&2
               exit 1
             fi
           done
-          if grep -Eq '^CONFIG_LV_FONT_.*=y$' "$config_file"; then
-            echo "ERROR: LVGL font is enabled." >&2
-            exit 1
-          fi
           if grep -Fqx 'CONFIG_ZMK_DISPLAY_BLANK_ON_IDLE=y' "$config_file"; then
             echo "ERROR: stock nice!view display blanking policy changed." >&2
             exit 1

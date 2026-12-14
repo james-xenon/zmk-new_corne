@@ -91,11 +91,11 @@ class TestV23(unittest.TestCase):
             self.assertFalse(out.exists())
             self.assertTrue((big/"stock_display/final-linker.map").is_file())
             audit=d/"fits-audit"
-            put(530000,"stock_display");p.record(build,audit,target,"stock_display",commit)
-            put(530004,"stock_display")
+            put(500000,"stock_display");p.record(build,audit,target,"stock_display",commit)
+            put(500004,"stock_display")
             with self.assertRaises(ValueError):p.publish(build,audit,out,target,"stock_display",commit)
             self.assertFalse(out.exists())
-            put(530000,"stock_display")
+            put(500000,"stock_display")
             r=p.publish(build,audit,out,target,"stock_display",commit)
             self.assertTrue(r["legacy_uf2_compatible"])
             self.assertEqual(r["method"],"UF2")
@@ -104,6 +104,42 @@ class TestV23(unittest.TestCase):
                              {target+".uf2",target+"_flash_report.json"})
             self.assertTrue((audit/"stock_display/final-linker.map").is_file())
 
+    def test_release_budget(self):
+        # Test exact boundary on the padded UF2 application, with the
+        # actual direct-display role configurations from the previous build.
+        import contextlib,io
+        self.assertEqual(p.RELEASE_BUDGET,512000)
+        self.assertEqual(p.LEGACY_END-p.APP_START-p.RELEASE_BUDGET,40960)
+        fixtures=ROOT/"tests/fixtures/v23_direct"
+        for role,target in (("left","eyelash_corne_studio_left"),
+                            ("right","eyelash_corne_right")):
+            with tempfile.TemporaryDirectory() as td,contextlib.redirect_stdout(io.StringIO()):
+                d=Path(td);build=d/"build";z=build/"zephyr";z.mkdir(parents=True)
+                (z/".config").write_bytes((fixtures/(role+".config")).read_bytes())
+                (z/"zmk.map").write_text("host fixture: corne_direct.c.obj corne_direct_render.c.obj ls0xx.c.obj zmk_display_init")
+                (z/"zmk.elf").write_bytes(b"host fixture, not target ARM")
+                profile="direct_display";commit="b"*40
+                for i,size in enumerate((456552 if role=="left" else 224924,
+                                         511999,512000,512001,530000,552960,552961)):
+                    b=image(size);(z/"zmk.bin").write_bytes(b)
+                    (z/"zmk.uf2").write_bytes(uf2(b))
+                    a=d/f"audit-{i}";out=d/f"output-{i}"
+                    r=p.record(build,a,target,profile,commit)
+                    padded=(size+255)//256*256
+                    self.assertEqual(r["uf2_payload_bytes"],padded)
+                    self.assertEqual(r["release_headroom_bytes"],512000-padded)
+                    self.assertEqual(r["release_budget_compatible"],padded<=512000)
+                    self.assertEqual(r["legacy_uf2_compatible"],padded<=552960)
+                    if padded<=512000:
+                        r=p.publish(build,a,out,target,profile,commit)
+                        self.assertEqual((out/(target+".uf2")).read_bytes(),uf2(b))
+                        self.assertTrue(r["release_budget_compatible"])
+                    else:
+                        with self.assertRaisesRegex(ValueError,
+                                "500 KiB release budget" if padded<=552960 else "UF2 0.6.0 limit"):
+                            p.publish(build,a,out,target,profile,commit)
+                        self.assertFalse(out.exists())
+                        self.assertTrue((a/profile/"final-linker.map").is_file())
     def test_native_position_guard(self):
         # Compile the actual inserted assertions with synthetic DT macros:
         # zero entries, valid 0/63, invalid 64, invalid -1, excessive count.
