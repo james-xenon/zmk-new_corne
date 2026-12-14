@@ -98,11 +98,12 @@ static int get_hold(corne_v21_Response *r,unsigned index,bool defaults) {
 static int source_page(corne_v21_Response *r,unsigned index,unsigned offset) {
     if (index>=ARRAY_SIZE(corne_v21_sources)) return -ENOENT;
     const struct corne_v21_source *s=&corne_v21_sources[index];
-    if (offset>s->size) return -ERANGE;
-    r->total=s->size; r->offset=offset;
+    size_t total=s->size;
+    if (offset>total) return -ERANGE;
+    r->total=total; r->offset=offset;
     snprintf(r->name,sizeof(r->name),"%s",s->name);
-    size_t n=MIN(s->size-offset,sizeof(r->data.bytes));
-    memcpy(r->data.bytes,s->data+offset,n); r->data.size=n; return 0;
+    r->data.size=corne_v21_source_read(s,offset,r->data.bytes,sizeof(r->data.bytes));
+    return 0;
 }
 /* Exact scopes from the pinned DYA modules. Never use a wildcard or
  * erase the Bluetooth/settings partition. Suppress per-setting RPC

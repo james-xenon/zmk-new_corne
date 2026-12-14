@@ -1,4 +1,4 @@
-name: Build Corne V22
+name: Build Corne V23
 
 on:
   workflow_dispatch:
@@ -21,7 +21,7 @@ jobs:
         run: |
           set -eu
           python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2'
-          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py tests/test_v18_host.py tests/test_v18_5_host.py tests/test_v20_host.py tests/test_v21_host.py tests/test_v21_3_host.py tests/test_v21_4_host.py tests/test_v21_5_host.py tests/test_v22_host.py tests/test_v22_settings_host.py tests/test_v22_flash_package.py; do
+          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py tests/test_v18_host.py tests/test_v18_5_host.py tests/test_v20_host.py tests/test_v21_host.py tests/test_v21_3_host.py tests/test_v21_4_host.py tests/test_v21_5_host.py tests/test_v22_host.py tests/test_v22_settings_host.py tests/test_v22_flash_package.py tests/test_v23_host.py; do
             python3 "$test"
           done
 
@@ -32,9 +32,9 @@ jobs:
           matrix=$(yq -oj -I0 'build.yaml' | jq -c --arg flags "$flags" '
             {include: [.include[] |
               if (.shield | split(" ") | index("eyelash_corne_left")) != null then
-                .["cmake-args"] += (" " + $flags + " -DCONFIG_INIT_STACKS=y -DCONFIG_THREAD_STACK_INFO=y")
+                .["cmake-args"] += (" " + $flags + " -DCONFIG_INIT_STACKS=y -DCONFIG_THREAD_STACK_INFO=y -DCONFIG_SIZE_OPTIMIZATIONS=y")
               elif (.shield | split(" ") | index("eyelash_corne_right")) != null then
-                .["cmake-args"] = ((.["cmake-args"] // "") + " -DCONFIG_BT_CTLR_TX_PWR_DYNAMIC_CONTROL=y -DCONFIG_INIT_STACKS=y -DCONFIG_THREAD_STACK_INFO=y")
+                .["cmake-args"] = ((.["cmake-args"] // "") + " -DCONFIG_BT_CTLR_TX_PWR_DYNAMIC_CONTROL=y -DCONFIG_INIT_STACKS=y -DCONFIG_THREAD_STACK_INFO=y -DCONFIG_SIZE_OPTIMIZATIONS=y")
               else . end]}')
           echo "build_matrix=$matrix" >> "$GITHUB_ENV"
           printf '%s\n' "$matrix"
@@ -208,6 +208,22 @@ jobs:
           esac
           python3 "${GITHUB_WORKSPACE}/scripts/install_v21.py" --base "$BASE_DIR" --audit "$AUDIT_DIR" --role "$role"
 
+      - name: Verify old stock nice_view and LVGL
+        if: ${{ contains(matrix.shield, 'eyelash_corne') }}
+        shell: sh -e {0}
+        env:
+          BASE_DIR: ${{ env.base_dir }}
+        run: |
+          set -eu
+          lvgl="$BASE_DIR/modules/lib/gui/lvgl"
+          zmk="$BASE_DIR/zmk"
+          test "$(git -c safe.directory="$lvgl" -C "$lvgl" rev-parse HEAD)" = 8a6a2d1d29d17d1e4bdc94c243c146a39d635fdd
+          git -c safe.directory="$lvgl" -C "$lvgl" diff --exit-code HEAD --
+          test -z "$(git -c safe.directory="$lvgl" -C "$lvgl" ls-files --others --exclude-standard)"
+          git -c safe.directory="$zmk" -C "$zmk" diff --exit-code HEAD -- app/boards/shields/nice_view app/src/display
+          test -z "$(git -c safe.directory="$zmk" -C "$zmk" ls-files --others --exclude-standard -- app/boards/shields/nice_view app/src/display)"
+          echo "Stock nice_view and exact LVGL revision preserved."
+
       - name: West Zephyr export
         working-directory: ${{ env.base_dir }}
         run: west zephyr-export
@@ -224,6 +240,25 @@ jobs:
             -DZMK_CONFIG=${{ env.base_dir }}/config \
             ${{ env.extra_cmake_args }} \
             ${{ matrix.cmake-args }}
+
+      - name: Record V23 real memory usage
+        if: ${{ success() }}
+        shell: sh -e {0}
+        env:
+          BUILD_DIR: ${{ env.build_dir }}
+          ARTIFACT_NAME: ${{ env.artifact_name }}
+        run: |
+          set -eu
+          case "$ARTIFACT_NAME" in
+            settings_reset_left|settings_reset_right) profile=reset ;;
+            eyelash_corne_studio_left|eyelash_corne_right) profile=stock_display ;;
+            *) exit 1 ;;
+          esac
+          mkdir -p "$BUILD_DIR-v23-audit"
+          python3 "${GITHUB_WORKSPACE}/scripts/package_v23.py" record \
+            --build "$BUILD_DIR" --audit "$BUILD_DIR-v23-audit" \
+            --target "$ARTIFACT_NAME" --profile "$profile" --commit "$GITHUB_SHA"
+          echo "v23_profile=$profile" >> "$GITHUB_ENV"
 
       - name: Collect additional independent compiler errors
         if: ${{ failure() && steps.west_build.outcome == 'failure' && contains(matrix.shield, 'eyelash_corne_left') }}
@@ -299,10 +334,17 @@ jobs:
             echo "ERROR: retired sequential battery indication still present." >&2
             exit 1
           fi
-          # Preserve the requested physical nice!view display and its stock UI.
+          # The old 6dfc5a0 build used the stock nice_view shield.
           for symbol in SHIELD_NICE_VIEW ZMK_DISPLAY DISPLAY LVGL; do
             grep -Fqx "CONFIG_${symbol}=y" "$config_file"
           done
+          for symbol in NICE_VIEW_WIDGET_STATUS ZMK_DISPLAY_STATUS_SCREEN_CUSTOM LV_USE_CANVAS LV_USE_IMG LV_COLOR_DEPTH_1; do
+            grep -Fqx "CONFIG_${symbol}=y" "$config_file"
+          done
+          if grep -Fqx 'CONFIG_ZMK_DISPLAY_BLANK_ON_IDLE=y' "$config_file"; then
+            echo "ERROR: stock nice!view display blanking policy changed." >&2
+            exit 1
+          fi
           # No unused backlight or optional runtime instrumentation.
           for symbol in ZMK_BACKLIGHT LED_PWM; do
             if grep -Fqx "CONFIG_${symbol}=y" "$config_file"; then
@@ -581,18 +623,26 @@ jobs:
           git -C "$BASE_DIR/zephyr" diff --exit-code HEAD --ignore-submodules=all --
           test ! -e "$BASE_DIR/zmk/app/src/corne_final_recovery.c"
 
-      - name: Package checked application for nice!nano UF2 0.6.0 or serial DFU
+      - name: Archive V23 memory evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: v23-size-${{ env.artifact_name }}
+          path: ${{ env.build_dir }}-v23-audit
+          if-no-files-found: warn
+
+      - name: Package verified legacy-compatible UF2
         shell: sh -e {0}
         env:
           BUILD_DIR: ${{ env.build_dir }}
           ARTIFACT_NAME: ${{ env.artifact_name }}
+          PROFILE: ${{ env.v23_profile }}
         run: |
           set -eu
-          test -s "$BUILD_DIR/zephyr/zmk.uf2"
-          test -s "$BUILD_DIR/zephyr/zmk.bin"
-          python3 "${GITHUB_WORKSPACE}/scripts/package_v22.py" \
-            --uf2 "$BUILD_DIR/zephyr/zmk.uf2" --bin "$BUILD_DIR/zephyr/zmk.bin" \
-            --output "$BUILD_DIR/artifacts" --name "$ARTIFACT_NAME" --commit "$GITHUB_SHA"
+          python3 "${GITHUB_WORKSPACE}/scripts/package_v23.py" publish \
+            --build "$BUILD_DIR" --audit "$BUILD_DIR-v23-audit" \
+            --output "$BUILD_DIR/artifacts" --target "$ARTIFACT_NAME" \
+            --profile "$PROFILE" --commit "$GITHUB_SHA"
 
       - name: Archive (${{ env.display_name }})
         uses: actions/upload-artifact@v4

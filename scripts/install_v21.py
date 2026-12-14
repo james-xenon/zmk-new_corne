@@ -2,7 +2,7 @@
 """V21 additive interfaces. Run after V20 installers, on isolated west checkout.
 No source modification until all anchor checks and source inventory succeed.
 """
-import argparse, hashlib, json, re, subprocess, zlib
+import argparse, difflib, hashlib, json, re, struct, subprocess, zlib
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 SRC=ROOT/'dya/v21'
@@ -14,9 +14,21 @@ def once(s,old,new):
 def digest(data): return hashlib.sha256(data).hexdigest()
 def stock_hold(s):
     require('corne_ht_snapshot' not in s,'V21 hold-tap already installed')
-    # Fixed array keeps C aliasing and lifetime rules simple; DT properties
-    # remain compile-time constants and only an overridden press copies them.
-    s=once(s,'int32_t hold_trigger_key_positions[];', 'int32_t hold_trigger_key_positions[64];')
+    # V23: the existing RPC supports only positions 0..63. Use a byte for
+    # each position instead of four; immutable snapshots and NVS format stay.
+    s=once(s,'#include <zephyr/device.h>','#include <zephyr/device.h>\n#include <zephyr/sys/util.h>\n#include <stdint.h>')
+    s=once(s,'int32_t hold_trigger_key_positions[];', 'uint8_t hold_trigger_key_positions[64];')
+    bounds = """
+#define CORNE_HT_CHECK_POS(node, prop, idx) \\
+    BUILD_ASSERT(DT_PROP_BY_IDX(node, prop, idx) < 64u, "Corne Hold-Tap position must be 0..63");
+#define CORNE_HT_CHECK_INST(n) \\
+    BUILD_ASSERT(DT_INST_PROP_LEN(n, hold_trigger_key_positions) <= 64u, "Corne Hold-Tap position count exceeds 64"); \\
+    DT_INST_FOREACH_PROP_ELEM(n, hold_trigger_key_positions, CORNE_HT_CHECK_POS)
+DT_INST_FOREACH_STATUS_OKAY(CORNE_HT_CHECK_INST)
+#undef CORNE_HT_CHECK_INST
+#undef CORNE_HT_CHECK_POS
+"""
+    s=once(s,'#define KP_INST(n)',bounds+'#define KP_INST(n)')
     s=once(s,'const struct behavior_hold_tap_config *config;','const struct behavior_hold_tap_config *config;\n    struct behavior_hold_tap_config corne_snapshot;')
     s=once(s,'static struct active_hold_tap *store_hold_tap(','''static const struct behavior_hold_tap_config *corne_ht_snapshot(
     struct active_hold_tap *slot,const struct behavior_hold_tap_config *stock);
@@ -84,6 +96,45 @@ def runtime_keymap(data):
     require(b"corneht0:" not in data,"V22 runtime slots already installed")
     return data+b"\n".join(x.encode() for x in rows)
 
+def source_parts(documents):
+    """Split related files into shared, independently encoded DEFLATE spans.
+    Each logical file is still a complete RFC1950 zlib stream. FULL_FLUSH
+    aligns spans to bytes and resets the history; the final block and Adler32
+    belong to the individual document. The keyboard never decompresses.
+    """
+    rows=[(zlib.compress(data,9),) for data in documents]
+    def span(data):
+        c=zlib.compressobj(9,wbits=-15)
+        return c.compress(data)+c.flush(zlib.Z_FULL_FLUSH)
+    def wrap(parts,data):
+        return (b'\x78\xda',*parts,b'\x03\x00'+struct.pack('>I',zlib.adler32(data)))
+    def cost(pair):
+        # Include 32-bit pointer/length descriptor overhead in selection.
+        return sum(map(len,{p for row in pair for p in row}))+8*sum(map(len,pair))
+    for i,j in ((0,5),(1,6)):
+        a,b=documents[i],documents[j]
+        if a==b:
+            rows[j]=rows[i]
+            continue
+        aa=a.splitlines(keepends=True)
+        bb=b.splitlines(keepends=True)
+        # Keymap generation inserts includes near the beginning and adds slots
+        # at the end. Share the long middle, not just the common prefix.
+        first,second=[],[]
+        for tag,ai,aj,bi,bj in difflib.SequenceMatcher(None,aa,bb,autojunk=False).get_opcodes():
+            if tag=='equal':
+                packed=span(b''.join(aa[ai:aj]))
+                first.append(packed);second.append(packed)
+            else:
+                if ai!=aj: first.append(span(b''.join(aa[ai:aj])))
+                if bi!=bj: second.append(span(b''.join(bb[bi:bj])))
+        candidate=(wrap(first,a),wrap(second,b))
+        if cost(candidate)<cost((rows[i],rows[j])):
+            rows[i],rows[j]=candidate
+    for data,parts in zip(documents,rows):
+        require(zlib.decompress(b''.join(parts))==data,"V23 source stream roundtrip failed")
+    return rows
+
 def source_table(base,effective_keymap=None):
     paths=[('keymap',ROOT/'config/eyelash_corne.keymap'),
            ('config',ROOT/'config/eyelash_corne.conf'),
@@ -92,19 +143,47 @@ def source_table(base,effective_keymap=None):
            ('studio.conf',ROOT/'dya/studio.conf'),
            ('effective.keymap',base/'config/eyelash_corne.keymap'),
            ('effective.conf',base/'config/eyelash_corne.conf')]
-    c=['/* generated from actual build inputs; each source is zlib-compressed */',
-       'struct corne_v21_source { const char *name; const uint8_t *data; size_t size; };']
-    hashes={}; raw_total=0; compressed_total=0
-    for i,(name,p) in enumerate(paths):
-        data=(effective_keymap if name=='effective.keymap' and effective_keymap is not None else p.read_bytes()).replace(b'\r\n',b'\n'); raw_total+=len(data)
-        hashes[name]=digest(data); packed=zlib.compress(data,9); compressed_total+=len(packed)
-        c.append(f'static const uint8_t source_{i}[] = {{')
-        for j in range(0,len(packed),24): c.append('    '+','.join(str(b) for b in packed[j:j+24])+',')
+    c=['/* V23: independent zlib streams with shared immutable Flash segments. */',
+       'struct corne_source_part { const uint8_t *data; size_t size; };',
+       'struct corne_v21_source { const char *name; const struct corne_source_part *parts; size_t count; size_t size; };']
+    documents=[(effective_keymap if name=='effective.keymap' and effective_keymap is not None else p.read_bytes()).replace(b'\r\n',b'\n') for name,p in paths]
+    hashes={name:digest(data) for (name,_),data in zip(paths,documents)}
+    parts=source_parts(documents)
+    pool={}
+    for part in dict.fromkeys(p for row in parts for p in row):
+        symbol=f'source_part_{len(pool)}'
+        pool[part]=symbol
+        c.append(f'static const uint8_t {symbol}[] = {{')
+        for j in range(0,len(part),24):
+            c.append('    '+','.join(str(x) for x in part[j:j+24])+',')
         c.append('};')
-    c.append('static const struct corne_v21_source corne_v21_sources[] = {')
-    c.extend(f'    {{"{name}",source_{i},sizeof(source_{i})}},' for i,(name,_) in enumerate(paths))
-    c.append('};')
-    return '\n'.join(c)+'\n',hashes,raw_total,compressed_total
+    entries=[]
+    descriptors={}
+    for (name,_),row in zip(paths,parts):
+        if row not in descriptors:
+            symbol=f'source_desc_{len(descriptors)}'
+            descriptors[row]=symbol
+            c.append(f'static const struct corne_source_part {symbol}[] = {{')
+            c.extend(f'    {{{pool[p]},sizeof({pool[p]})}},' for p in row)
+            c.append('};')
+        symbol=descriptors[row]
+        entries.append(f'    {{"{name}",{symbol},{len(row)}u,{sum(map(len,row))}u}},')
+    c.extend(['static const struct corne_v21_source corne_v21_sources[] = {',*entries,'};'])
+    c.append("""static size_t corne_v21_source_read(const struct corne_v21_source *s,
+                                     size_t offset, uint8_t *dst, size_t cap) {
+    if (offset>=s->size || !cap) return 0;
+    size_t written=0;
+    for (size_t i=0;i<s->count && written<cap;i++) {
+        const struct corne_source_part *p=&s->parts[i];
+        if (offset>=p->size) {offset-=p->size;continue;}
+        size_t n=p->size-offset;
+        if (n>cap-written) n=cap-written;
+        memcpy(dst+written,p->data+offset,n);
+        written+=n;offset=0;
+    }
+    return written;
+}""")
+    return '\n'.join(c)+'\n',hashes,sum(map(len,documents)),sum(map(len,pool))
 
 def plan(base,role):
     zmk=base/'zmk'; app=zmk/'app'; src=app/'src'; edits={}

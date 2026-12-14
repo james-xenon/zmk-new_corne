@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""V23: record linked sizes and publish only complete legacy-compatible UF2."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import struct
+import tempfile
+import shutil
+import subprocess
+
+APP_START = 0x26000
+LEGACY_END = 0xAD000
+APP_END = 0xEC000
+FAMILY = 0xADA52840
+MAGIC = (0x0A324655, 0x9E5D5157, 0x0AB16F30)
+PAYLOAD = 256
+NAMES = {"eyelash_corne_studio_left", "eyelash_corne_right",
+         "settings_reset_left", "settings_reset_right"}
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+def validate(uf2, binary):
+    """Zephyr 3.5 generates UF2 from zmk.bin with zero-padded 256B blocks."""
+    require(len(binary) >= 8, "empty/truncated application")
+    require(len(binary) <= APP_END - APP_START, "binary overlaps settings")
+    count = (len(binary) + PAYLOAD - 1) // PAYLOAD
+    require(len(uf2) == count * 512, "UF2 block count differs from binary")
+    require(APP_START + count * PAYLOAD <= APP_END, "UF2 overlaps settings")
+    expected = binary.ljust(count * PAYLOAD, b"\0")
+    seen = set()
+    for i in range(count):
+        b = uf2[i*512:(i+1)*512]
+        a, c, flags, addr, size, no, total, fam = struct.unpack_from("<8I", b)
+        require((a, c, struct.unpack_from("<I", b, 508)[0]) == MAGIC,
+                "invalid UF2 magic")
+        require(flags == 0x2000 and fam == FAMILY and size == PAYLOAD,
+                "not a generic nRF52840 application UF2")
+        require(total == count and 0 <= no < count and no not in seen,
+                "missing/duplicate/invalid block number")
+        require(addr == APP_START + no * PAYLOAD, "unexpected UF2 address")
+        require(b[32:32+PAYLOAD] == expected[no*PAYLOAD:(no+1)*PAYLOAD],
+                "UF2 payload differs from linked binary")
+        seen.add(no)
+    sp, pc = struct.unpack_from("<II", binary)
+    require(0x20000000 < sp <= 0x20040000 and sp % 4 == 0, "invalid initial stack")
+    require(pc & 1 and APP_START <= (pc & ~1) < APP_START + len(binary),
+            "invalid application reset vector")
+    return APP_START + count * PAYLOAD
+
+
+PROFILES = {"stock_display", "reset"}
+BASELINE = {"eyelash_corne_studio_left": 606964,
+            "eyelash_corne_right": 309744,
+            "settings_reset_left": 46188,
+            "settings_reset_right": 46188}
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+def profile_check(config, target, profile):
+    require(target in NAMES and profile in PROFILES, "unknown target/profile")
+    cfg = set(config.splitlines())
+    def enabled(key):
+        return "CONFIG_" + key + "=y" in cfg
+    display = ("SHIELD_NICE_VIEW", "ZMK_DISPLAY", "DISPLAY", "LVGL",
+               "NICE_VIEW_WIDGET_STATUS", "ZMK_DISPLAY_STATUS_SCREEN_CUSTOM",
+               "LV_USE_CANVAS", "LV_USE_IMG", "LV_COLOR_DEPTH_1")
+    if target.startswith("settings_reset"):
+        require(profile=="reset" and enabled("ZMK_SETTINGS_RESET_ON_START") and not enabled("ZMK_BLE"),
+                "wrong stock reset configuration")
+        require(not any(enabled(x) for x in display[:4]), "display in reset firmware")
+    else:
+        require(profile=="stock_display" and not enabled("ZMK_SETTINGS_RESET_ON_START"),
+                "normal application must not reset settings at boot")
+        require(all(enabled(x) for x in display), "stock nice_view/LVGL missing")
+        require(not enabled("ZMK_DISPLAY_BLANK_ON_IDLE"), "stock display idle policy changed")
+        require(not enabled("ZMK_BACKLIGHT"), "separate PWM backlight unexpectedly enabled")
+
+def inspect(build, target, profile, commit):
+    require(re.fullmatch(r"[0-9a-fA-F]{40}",commit) is not None,"invalid commit")
+    z=build/"zephyr"
+    cfg=(z/".config").read_text()
+    profile_check(cfg,target,profile)
+    uf2=(z/"zmk.uf2").read_bytes()
+    binary=(z/"zmk.bin").read_bytes()
+    end=validate(uf2,binary)
+    return {
+        "target":target,"commit":commit,"display_profile":profile,
+        "start":f"0x{APP_START:X}","end_exclusive":f"0x{end:X}",
+        "binary_bytes":len(binary),"uf2_payload_bytes":end-APP_START,
+        "legacy_uf2_limit_exclusive":f"0x{LEGACY_END:X}",
+        "legacy_uf2_compatible":end<=LEGACY_END,
+        "legacy_headroom_bytes":LEGACY_END-end,
+        "settings_start":f"0x{APP_END:X}",
+        "v22_baseline_binary_bytes":BASELINE[target],
+        "binary_savings_vs_v22_bytes":BASELINE[target]-len(binary),
+        "binary_sha256":sha(binary),"file_sha256":sha(uf2),
+        "config_sha256":sha(cfg.encode()),
+        "hardware_tested":False,
+    }
+
+def write_json(path, data):
+    path.write_text(json.dumps(data,indent=2)+"\n",encoding="utf-8")
+
+def record(build, audit, target, profile, commit):
+    report=inspect(build,target,profile,commit)
+    candidate=audit/profile
+    candidate.mkdir(parents=True,exist_ok=False)
+    z=build/"zephyr"
+    maps=[z/n for n in ("zmk.map","zephyr_final.map","zephyr.map")]
+    final_map=next((p for p in maps if p.is_file() and p.stat().st_size),None)
+    require(final_map is not None,"final linker map missing")
+    elf=z/"zmk.elf"
+    require(elf.is_file() and elf.stat().st_size>0,"final ELF missing")
+    shutil.copyfile(final_map,candidate/"final-linker.map")
+    shutil.copyfile(elf,candidate/"zmk.elf")
+    shutil.copyfile(z/".config",candidate/"kconfig.txt")
+    # Exact ELF and map are mandatory; the nm text report is supplementary.
+    cache=(build/"CMakeCache.txt")
+    if cache.is_file():
+        m=re.search(r"^CMAKE_NM:[^=]+=(.+)$",cache.read_text(),re.M)
+        if m and Path(m.group(1)).is_file():
+            q=subprocess.run([m.group(1),"-S","--size-sort","--radix=d",str(elf)],
+                             capture_output=True,text=True)
+            if q.returncode==0:
+                (candidate/"symbols-by-size.txt").write_text(q.stdout)
+    write_json(candidate/"size.json",report)
+    print(json.dumps(report,indent=2))
+    return report
+
+def publish(build,audit,out,target,profile,commit):
+    # Re-evaluate the actual bytes after all source/config checks, and compare
+    # with the archived candidate. Do not publish ANY oversized or stale UF2.
+    report=inspect(build,target,profile,commit)
+    saved=json.loads((audit/profile/"size.json").read_text())
+    require(saved==report,"candidate changed after size audit")
+    require(report["legacy_uf2_compatible"],
+            "V23 exceeds UF2 0.6.0 limit. No flash artifact will be published.")
+    require(not out.exists(),"artifact directory already exists")
+    with tempfile.TemporaryDirectory(prefix="v23-publish-",dir=out.parent) as td:
+        stage=Path(td)/"artifacts"
+        stage.mkdir()
+        # Stock display firmware keeps the traditional four artifact names.
+        filename=target+".uf2"
+        shutil.copyfile(build/"zephyr/zmk.uf2",stage/filename)
+        report.update({"method":"UF2","file":filename})
+        write_json(stage/(target+"_flash_report.json"),report)
+        stage.rename(out)
+    print(json.dumps(report,indent=2))
+    return report
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("command",choices=("record","publish"))
+    p.add_argument("--build",type=Path,required=True)
+    p.add_argument("--audit",type=Path,required=True)
+    p.add_argument("--target",required=True)
+    p.add_argument("--profile",choices=sorted(PROFILES),required=True)
+    p.add_argument("--commit",required=True)
+    p.add_argument("--output",type=Path)
+    a=p.parse_args()
+    if a.command=="record":
+        record(a.build,a.audit,a.target,a.profile,a.commit)
+    else:
+        require(a.output is not None,"missing output directory")
+        publish(a.build,a.audit,a.output,a.target,a.profile,a.commit)
+
+if __name__=="__main__":
+    main()

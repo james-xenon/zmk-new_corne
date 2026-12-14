@@ -68,7 +68,7 @@ struct behavior_hold_tap_config{
     char *hold_behavior_dev,*tap_behavior_dev;
     int32_t tapping_term_ms,quick_tap_ms,require_prior_idle_ms,flavor;
     bool retro_tap,hold_while_undecided,hold_while_undecided_linger,hold_trigger_on_release;
-    int32_t hold_trigger_key_positions_len,hold_trigger_key_positions[64];
+    int32_t hold_trigger_key_positions_len; uint8_t hold_trigger_key_positions[64];
 };
 struct device{const char *name;const struct behavior_hold_tap_config *config;};
 static bool corne_ht_valid(const struct corne_ht_values *v){return v->v[0]>=1&&v->v[0]<=5000;}
@@ -85,12 +85,19 @@ HT_TEST=r"""
 int main(void){
     int32_t req[15]={1,3,200,0,-1,0,0,0,0,0x74736574};
     int32_t out[10];const char *device;char label[25];
+    _Static_assert(sizeof(struct runtime_ht_record)==72,"persistent record ABI changed");
+    _Static_assert(sizeof(((struct behavior_hold_tap_config *)0)->hold_trigger_key_positions)==64,
+                   "V23 compact positions not modeled");
+    req[7]=req[8]=-1; /* all 64 positions, including 63 */
     assert(!corne_runtime_ht_get(0,out,&device,label)&&!out[0]);
     assert(!corne_runtime_ht_set(0,req)&&writes==1);
     assert(!corne_runtime_ht_get(0,out,&device,label)&&out[0]==1&&out[1]==1&&out[2]==3&&!strcmp(label,"test"));
     assert(!corne_runtime_ht_set(0,req)&&writes==1);
     struct behavior_hold_tap_config copy;
     assert(runtime_config(corneht0.config,&copy)==&copy&&copy.tapping_term_ms==200&&!strcmp(copy.hold_behavior_dev,"kp"));
+    assert(copy.hold_trigger_key_positions_len==64);
+    for(unsigned i=0;i<64;i++)assert(copy.hold_trigger_key_positions[i]==i);
+    assert(out[8]==-1&&out[9]==-1);
     req[2]=333;fail=1;assert(corne_runtime_ht_set(0,req)==-EIO);fail=0;
     assert(!corne_runtime_ht_get(0,out,&device,label)&&out[3]==200);
     assert(!corne_runtime_ht_set(1,req));assert(copy.tapping_term_ms==200);

@@ -41,7 +41,7 @@ struct behavior_hold_tap_config {
     int32_t tapping_term_ms,quick_tap_ms,require_prior_idle_ms,flavor;
     bool retro_tap,hold_while_undecided,hold_while_undecided_linger,hold_trigger_on_release;
     const char *hold_behavior_dev,*tap_behavior_dev;
-    int32_t hold_trigger_key_positions_len,hold_trigger_key_positions[64];
+    int32_t hold_trigger_key_positions_len; uint8_t hold_trigger_key_positions[64];
 };
 struct active_hold_tap { struct behavior_hold_tap_config corne_snapshot; };
 struct device {const char *name; const void *config;};
@@ -117,14 +117,68 @@ def run_c():
         subprocess.run([str(p/'test')],check=True)
 
 def source_test():
-    code,hashes,raw,packed=v21.source_table(ROOT)
-    rows=re.findall(r'static const uint8_t source_\d+\[\] = \{(.*?)\};',code,re.S)
-    assert len(rows)==7==len(hashes)
-    for row,expected in zip(rows,hashes.values()):
-        data=zlib.decompress(bytes(int(i) for i in re.findall(r'\d+',row)))
-        assert v21.digest(data)==expected
-    assert raw>packed>0
-    print(f'Source snapshot: 7 round trips, {raw} -> {packed} bytes')
+    # Real pipeline prepends DYA includes and appends the 32 runtime slots.
+    # Exercise that layout (not only identical copies from the repository).
+    keymap=(ROOT/'config/eyelash_corne.keymap').read_bytes()
+    lines=keymap.splitlines(keepends=True)
+    effective=v21.runtime_keymap(b''.join(lines[:5])+b'#include <behaviors/runtime_macro.dtsi>\n'+b''.join(lines[5:]))
+    with tempfile.TemporaryDirectory() as td:
+        base=Path(td);(base/'config').mkdir()
+        (base/'config/eyelash_corne.keymap').write_bytes(effective)
+        (base/'config/eyelash_corne.conf').write_bytes(
+            (ROOT/'config/eyelash_corne.conf').read_bytes()+b'\nCONFIG_ZMK_DEFAULT_LAYER_STUDIO_RPC=y\n')
+        code,hashes,raw,packed=v21.source_table(base,effective)
+        driver=r"""
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <assert.h>
+#include "snapshot.inc"
+int main(void) {
+    for(size_t i=0;i<sizeof(corne_v21_sources)/sizeof(corne_v21_sources[0]);i++){
+        const struct corne_v21_source *s=&corne_v21_sources[i];
+        uint8_t out[193],expected[193];size_t total=s->size;
+        assert(corne_v21_source_read(s,total,out,sizeof(out))==0);
+        assert(corne_v21_source_read(s,total+1,out,sizeof(out))==0);
+        for(size_t off=0;off<total;off++){
+            size_t n=total-off<sizeof(out)?total-off:sizeof(out);
+            assert(corne_v21_source_read(s,off,out,0)==0);
+            assert(corne_v21_source_read(s,off,out,sizeof(out))==n);
+            size_t skip=off,got=0;
+            for(size_t j=0;j<s->count&&got<n;j++){
+                for(size_t k=0;k<s->parts[j].size&&got<n;k++){
+                    if(skip)skip--;else expected[got++]=s->parts[j].data[k];
+                }
+            }
+            assert(got==n&&!memcmp(out,expected,n));
+        }
+        printf("%s %zu\n",s->name,total);
+        for(size_t off=0;off<total;){
+            size_t n=corne_v21_source_read(s,off,out,sizeof(out));
+            assert(n);fwrite(out,1,n,stdout);off+=n;
+        }
+    }
+}
+"""
+        (base/'snapshot.inc').write_text(code);(base/'check.c').write_text(driver)
+        subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror',
+                        str(base/'check.c'),'-o',str(base/'check')],check=True)
+        data=subprocess.check_output([str(base/'check')])
+        originals=[]
+        for name,expected in hashes.items():
+            header,data=data.split(b'\n',1)
+            file,size=header.decode().split()
+            assert file==name
+            n=int(size);stream,data=data[:n],data[n:]
+            decoded=zlib.decompress(stream)
+            assert v21.digest(decoded)==expected
+            originals.append(decoded)
+        assert not data and len(originals)==7
+        old=sum(len(zlib.compress(x,9)) for x in originals)
+        assert raw>old>packed>0
+        assert old-packed>10000, (old,packed)
+        print(f'Source snapshot: 7 exact round trips, {old} -> {packed} unique bytes')
     try: v21.once('no anchor','missing','new')
     except RuntimeError: pass
     else: raise AssertionError('missing anchor accepted')
