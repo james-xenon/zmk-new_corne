@@ -225,7 +225,7 @@ static int k_mutex_lock(int *p,int t){return 0;}
 static void k_mutex_unlock(int *p){}
 static void k_sem_give(int *s){*s=1;}
 static void k_sem_take(int *s,int t){*s=0;}
-static void k_sleep(int ms){}
+static void k_sleep(int ms);
 struct bt_conn {int role,state,security;};
 static struct bt_conn connected={1,1,2};
 struct bt_uuid {int page;};
@@ -243,6 +243,16 @@ struct bt_gatt_write_params {
 static int read_calls,write_calls,cancels,read_mode,write_mode,wrong_descriptor,mtu=23;
 static struct bt_gatt_read_params *late_read;
 static struct bt_gatt_write_params *late_write;
+static unsigned slept_ms,complete_after;
+static void k_sleep(int ms){
+ slept_ms+=ms;
+ if(complete_after&&slept_ms>=complete_after){
+  complete_after=0;uint8_t data[16]={0};
+  sys_put_le32(88,data);
+  late_read->by_uuid.start_handle=95;
+  late_read->func(&connected,0,late_read,data,sizeof data);
+ }
+}
 static uint8_t last_packet[20];
 static int bt_gatt_read(struct bt_conn *c,struct bt_gatt_read_params *p){
  read_calls++;
@@ -293,15 +303,24 @@ int main(void){
  assert(control_job.async_read&&!control_job.write);control_step();
  assert(!corne_peer_result(id,result)&&result[0]==8&&result[1]==77&&!atomic_get(&control_job_busy));
  assert(corne_peer_result(id+1,result)==-ENOENT);
- read_mode=2;assert(!corne_peer_read(1,result));id=result[0];control_step();
+ /* A valid response at 6 s must not be cancelled at the old 4 s limit. */
+ read_mode=2;slept_ms=0;complete_after=6000;
+ int old_cancels=cancels;
+ assert(!corne_peer_read(1,result));id=result[0];control_step();
+ assert(!corne_peer_result(id,result)&&result[0]==1&&result[1]==88);
+ assert(slept_ms==6000&&cancels==old_cancels&&!atomic_get(&control_inflight));
+ /* A truly overdue public read retains its callback ownership. */
+ slept_ms=0;assert(!corne_peer_read(1,result));id=result[0];control_step();
  assert(corne_peer_result(id,result)==-ETIMEDOUT);
- assert(corne_peer_read(2,result)==-EBUSY); /* late callback owns its params */
+ assert(slept_ms==12000&&cancels==old_cancels&&atomic_get(&control_inflight));
+ assert(corne_peer_read(2,result)==-EBUSY);
+ assert(control_send(&connected,p)==-EBUSY);
  late_read->func(&connected,0,late_read,NULL,0);read_mode=0;
  assert(!corne_peer_read(2,result));id=result[0];control_step();
  assert(!corne_peer_result(id,result)&&result[0]==2);
  int32_t style=0xabcdef;assert(!corne_control_encode(p,CORNE_CONTROL_STYLE,3,&style,0));
  assert(!control_send(&connected,p));
- puts("V25 transport: single-lane public tickets; descriptor/MTU checks, writes, timeout and late callback ownership");
+ puts("V25.1 transport: 6 s late response, 12 s non-destructive read deadline; descriptor/MTU checks, writes, timeout and late callback ownership");
 }
 """
 SERVER_STUB=r"""

@@ -69,25 +69,35 @@ static void control_write_result(struct bt_conn *conn,uint8_t err,struct bt_gatt
     control_error=err==0?0:err==0x80?-EBUSY:err==0x81?-EINVAL:err==0x82?-EAGAIN:-EIO;
     atomic_clear(&control_inflight);
 }
-static int control_wait(struct bt_conn *conn,void *p,int rc){
+/* The ordinary public read may outlive the caller's patience. Zephyr
+ * 3.5 cancellation does not drain the outstanding ATT request; cancelling
+ * it here would discard a valid late response and can stall following
+ * commands. Leave ownership with the callback until it completes or the
+ * stack tears down the connection. No retries from the firmware. */
+#define CORNE_PUBLIC_READ_POLLS 240u /* 12 s nominal, 50 ms sleep */
+#define CORNE_CONTROL_POLLS 80u      /* unchanged 4 s control deadline */
+static int control_wait(struct bt_conn *conn,void *p,int rc,bool public_read){
     if(rc){atomic_clear(&control_inflight);return rc;}
-    for(unsigned i=0;i<80;i++){
+    for(unsigned i=0;i<(public_read?CORNE_PUBLIC_READ_POLLS:CORNE_CONTROL_POLLS);i++){
         if(!atomic_get(&control_inflight))return control_error;
         k_sleep(K_MSEC(50));
     }
     if(!atomic_get(&control_inflight))return control_error;
     /* Cancellation may call our callback synchronously. If already in
      * RX, leave the buffer owned until that callback actually completes. */
-    bt_gatt_cancel(conn,p);
+    if(!public_read)bt_gatt_cancel(conn,p);
     return -ETIMEDOUT;
 }
-static int control_read_page(struct bt_conn *conn,unsigned page){
+static int control_read_page_mode(struct bt_conn *conn,unsigned page,bool public_read){
     if(atomic_get(&control_inflight))return -EBUSY;
     struct bt_uuid_128 u=BT_UUID_INIT_128(CORNE_UUID(page));control_uuid=u;
     control_read_params=(struct bt_gatt_read_params){.func=control_read_result,.handle_count=0,
         .by_uuid={.start_handle=1,.end_handle=0xffff,.uuid=&control_uuid.uuid}};
     control_handle=0;atomic_set(&control_inflight,1);
-    return control_wait(conn,&control_read_params,bt_gatt_read(conn,&control_read_params));
+    return control_wait(conn,&control_read_params,bt_gatt_read(conn,&control_read_params),public_read);
+}
+static int control_read_page(struct bt_conn *conn,unsigned page){
+    return control_read_page_mode(conn,page,false);
 }
 static int control_send(struct bt_conn *conn,const uint8_t *packet){
     int rc=control_read_page(conn,59);
@@ -101,7 +111,7 @@ static int control_send(struct bt_conn *conn,const uint8_t *packet){
     control_write_params=(struct bt_gatt_write_params){.func=control_write_result,
         .handle=control_handle,.offset=0,.data=control_wire,.length=sizeof(control_wire)};
     atomic_set(&control_inflight,1);
-    return control_wait(conn,&control_write_params,bt_gatt_write(conn,&control_write_params));
+    return control_wait(conn,&control_write_params,bt_gatt_write(conn,&control_write_params),false);
 }
 static void control_step(void){
     int rc=-ENOTCONN;
@@ -112,7 +122,8 @@ static void control_step(void){
     }else{
         struct bt_conn *conn=NULL;bt_conn_foreach(BT_CONN_TYPE_LE,choose_conn,&conn);
         if(conn){
-            rc=control_job.write?control_send(conn,control_job.packet):control_read_page(conn,control_job.page);
+            rc=control_job.write?control_send(conn,control_job.packet):
+                control_read_page_mode(conn,control_job.page,control_job.async_read);
             if(!rc&&!control_job.write)memcpy(control_job.values,control_values,sizeof(control_job.values));
             bt_conn_unref(conn);
         }
@@ -137,7 +148,8 @@ static int control_run(const uint8_t *packet,unsigned page,int32_t *out){
     /* A write/reset has priority over starting a new public read. Drain at
      * most one accepted read. The worker never needs this mutex. */
     for(unsigned i=0;i<90&&atomic_get(&control_job_busy);i++)k_sleep(K_MSEC(50));
-    if(atomic_get(&control_inflight)||!atomic_cas(&control_job_busy,0,1)){
+    if((atomic_get(&control_inflight)&&(packet||page!=UINT32_MAX))||
+       !atomic_cas(&control_job_busy,0,1)){
         k_mutex_unlock(&control_mutex);return -EBUSY;
     }
     control_job.async_read=false;control_job.write=packet!=NULL;control_job.page=page;

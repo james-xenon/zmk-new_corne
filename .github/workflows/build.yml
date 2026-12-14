@@ -1,4 +1,4 @@
-name: Build Corne V25
+name: Build Corne V25.1
 
 on:
   workflow_dispatch:
