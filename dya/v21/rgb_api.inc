@@ -74,7 +74,8 @@ static void rgb_remote_work_fn(struct k_work *work){
     memcpy(values,rgb_remote_values,sizeof(values));
     k_spin_unlock(&rgb_remote_lock,key);
     extern bool corne_activity_note_remote(void);
-    int rc=corne_activity_note_remote()?corne_v21_rgb_set(values):-EBUSY;
+    extern bool corne_recovery_pending(void);
+    int rc=(!corne_recovery_pending()&&corne_activity_note_remote())?corne_v21_rgb_set(values):-EBUSY;
     if(!rc)rc=corne_rgb_flush_settings();
     if(!rc)rc=corne_widget_flush_settings();
     key=k_spin_lock(&rgb_remote_lock);

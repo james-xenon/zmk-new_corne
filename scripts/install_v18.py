@@ -227,8 +227,8 @@ def version_header(revision):
     # The existing protobuf fields each hold 40 bytes. Do not change the
     # protocol, settings schema, or transmit any additional RPC message.
     return ('#pragma once\n'
-            '#define CORNE_CONFIG_VERSION "Corne V23 '+revision[:12]+'"\n'
-            '#define CORNE_MODULE_VERSION "Corne V23"\n').encode("ascii")
+            '#define CORNE_CONFIG_VERSION "Corne V24 '+revision[:12]+'"\n'
+            '#define CORNE_MODULE_VERSION "Corne V24"\n').encode("ascii")
 
 def install(base,audit,central,compatibility_plan=None,revision=None):
     inventory()

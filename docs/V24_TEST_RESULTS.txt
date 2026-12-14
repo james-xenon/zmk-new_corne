@@ -1,0 +1,176 @@
+V24: 19/19 local host suites PASS
+Actual C functions tested against host adapters; no complete ARM build or hardware test.
+
+=== tests/test_v12_host.py: PASS ===
+4501 voltage inputs, all 101 SOC values, monotonic, no history
+PASS: stateless battery curve
+PASS: matrix guard: 11 scenarios, right
+PASS: matrix guard: 11 scenarios, left
+V13 shared matrix wakeup and V12 VDDH precision installed
+V13 shared matrix wakeup and V12 VDDH precision installed
+PASS: installer fail-closed and idempotent on anchor fixtures
+
+=== tests/test_v13_host.py: PASS ===
+4501 voltage inputs, all 101 SOC values, monotonic, no history
+PASS: stateless battery curve
+PASS: matrix guard: 11 scenarios, left
+PASS: matrix guard: 11 scenarios, right
+V13 shared matrix wakeup and V12 VDDH precision installed
+V13 shared matrix wakeup and V12 VDDH precision installed
+PASS: installer fail-closed and idempotent on anchor fixtures
+PASS: V15 common sleep + settings barrier: left
+PASS: V15 common sleep + settings barrier: right
+PASS: sleep-all delivery: left
+PASS: sleep-source: left
+PASS: sleep-all delivery: right
+PASS: sleep-source: right
+PASS: common sleep path, replacement SHA256 and workflow shell/YAML
+
+=== tests/test_v14_host.py: PASS ===
+PASS: V14 rail: boot OFF, raw API blocked, suspend/resume OFF, GPIO errors, generation
+PASS: V14 demand arbiter, OFF-only retry and failures: left
+PASS: V14 demand arbiter, OFF-only retry and failures: right
+PASS: V14 widget: freshness, epoch, no automatic activity, idle/sleep/USB guards
+
+=== tests/test_v15_host.py: PASS ===
+PASS: V15 RGB persistence: no unchanged writes, phase ignored, early flush, failure retry, reload, short read
+PASS: V15 brightness: unchanged writes skipped, sleep gate, retry, byte-compatible reload
+PASS: V15 running critical warning: startup, all phases, USB/SOC/idle/sleep/abort, RGB/static restore, ordinary flashes
+
+=== tests/test_v16_host.py: PASS ===
+OK: patches/rgb_underglow.c, 72255 bytes
+OK: patches/ws2812_widget.c, 75915 bytes
+OK: patches/activity_v8.c, 14111 bytes
+OK: patches/behavior_ws2812_activity_sync_v8.c, 4326 bytes
+PASS: generated sources equal ordered fragments; patch pipeline shell syntax valid
+PASS: actual DYA getter code, selected-to-stock mapping, pending bits, invalid IDs, no writes
+PASS: actual source insertion; rejects duplicates, modified protobuf contracts and unrelated paths
+PASS: all 11 logged donor changes excluded; stock Studio BLE/lock kept; custom options only
+PASS: audited full alias C source compiled and run with/without /macros; actual Zephyr generator; exact input guards
+PASS: one build, exact donor, DYA central, unchanged right/reset base, layer-name buffer
+PASS: actual workflow verification accepts final linker map names and rejects missing outputs/options
+
+=== tests/test_v17_host.py: PASS ===
+PASS: real encoder adapter: original defaults, direction/layer isolation, validation, save failure, reload, restore and lock
+PASS: real BLE adapter: live profiles, address-bound names, persistence failure, bounds, selection, priority, split status, destructive RPC blocked
+PASS: git add and clean checkout keep all four schemas; root ZMK ignored; missing schema rejected
+PASS: exact keymap and V0.3.0 patch anchors, duplicate-install rejection, original sensor event loop preserved
+V17 local encoder and BLE management installed; V15 power/scan/transport preserved
+PASS: full V17 installer against audited keymap/Studio CMake and Git-pinned anchor fixtures
+PASS: automatic four-UF2 matrix, no user-facing profile choice, workflow syntax
+
+=== tests/test_v18_host.py: PASS ===
+PASS: central TX=512, modeled Tap Dance TX assertion, post-build guard and failure-only compiler diagnostics
+PASS: all six contracts survive Windows CRLF -> Git -> Linux LF; changed/missing content rejected
+PASS: V18.2 known Default Layer call forms compiled against 0.3.0-shaped interfaces; strict schema diagnostics
+Zephyr 3.5 ROM iterable compatibility: modules/zmk-feature-custom-settings/CMakeLists.txt
+PASS: actual CMake fixture reproduces unsupported ROM_SECTIONS; verified port; RAM and snippet bytes untouched; rejects mixed/unknown sections
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+Default Layer 0.3.0 compatibility: src/default_layer.c {'endpoint': 1, 'activate': 1, 'deactivate': 1}
+Zephyr 3.5 ROM iterable compatibility: modules/zmk-feature-custom-settings/CMakeLists.txt
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+PASS: exact client schemas, six module contract/registration fixtures, left/right install, fail-closed drift
+PASS: V18 actual V15 state machine + timeout policy left
+PASS: V18 actual V15 state machine + timeout policy right
+PASS: native Settings RPC: read, notification, validation, lock, real enqueue and partial failure
+PASS: native Device Info RPC: actual build values, live uptime, no fabricated unique ID/reset data
+PASS: one V18 automatic build, 4 UF2, all protocol files tracked
+
+=== tests/test_v18_5_host.py: PASS ===
+PASS: exact V18.4 audit inputs, original Default Layer API port, CRLF, pinned manifest and no partial writes
+PASS: Endpoint mapping, UNSET, explicit OS mapping, layer ID/index safety
+PASS: GNU --wrap in separate C translation units; all 255 denial codes, writes, read mask, OS fingerprint
+PASS: Custom RPC cookie and stale response rejection
+All focused V18.5 host tests passed.
+
+=== tests/test_v20_host.py: PASS ===
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+PASS: V18.5 final source equality; right widget hook excluded by actual central guard
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+PASS: integrated files checked before DYA install; right remains read-only; revision validation
+PASS: real Git dubious-ownership reproduction, scoped revision lookup and production installer CLI
+PASS: clean stock cache saved before patches; dirty and untracked sources rejected
+
+=== tests/test_v21_host.py: PASS ===
+Hold-Tap: defaults, persistence, failure, reset, sleep, immutable press snapshot OK; RGB 13690 round trips OK
+Monitor: OFF boot, renew, expiry, idle, sleep, continuous, stop; diagnostic lease and counters OK
+Source snapshot: 7 exact round trips, 34210 -> 18182 unique bytes
+Workflow: four jobs retained; strict anchor rejection OK
+RPC logging: declaration precedes macro; missing declaration rejected
+
+=== tests/test_v21_3_host.py: PASS ===
+static edits: staging, persistence, no duplicate writes, failed write, reboot, reset, invalid binding, early input guard OK
+pointer: native defaults, isolation, bounded inputs, persistence, failure and reset OK
+raw capture: disabled, edges, mismatch, lease expiration, clear, no flash OK
+widget: colors, timing, validation, no duplicate write, failure, reload, reset OK
+RPC/port: all operations present, encrypted peer pages, widget duplicate port rejected
+
+=== tests/test_v21_4_host.py: PASS ===
+widget policy: defaults, validation, persistence failure, sleep, explicit save, no redundant work, load and reset OK
+BLE labels: exact private settings keys only, partial failure and retry, no redundant deletion OK
+RPC integration anchors: policy capability, reset scopes, write guard, peer page, unchanged power engine
+
+=== tests/test_v21_5_host.py: PASS ===
+policy: queue bounds, BLE timing validation, all incomplete thumb subsets, early/long release, extra key, link loss, repeat OK
+queue: defaults, invalid bounds, save failure, busy queue preserved, retry, actual capacity, failure counter, reboot load, schema rejection, reset OK
+queue: defaults, invalid bounds, save failure, busy queue preserved, retry, actual capacity, failure counter, reboot load, schema rejection, reset OK
+link adapter: actual values, async readback, no write before confirmation, timeout rollback, storage failure, failed rollback disconnect, schema and reset OK
+source guards: exact port anchors, no chord timer, acknowledged prepare/GO reset ordering, compile correction and additive RPCs
+
+=== tests/test_v22_host.py: PASS ===
+Explicit factory erase: preflight, exact partition guards, serialized writes and reboot only after successful erase OK
+Runtime Hold-Tap: allocation, native targets, immutable press snapshot, independent slots, write failure, reload, bound deletion and validation OK
+Flash profiles: independent colors/timing, persistence/reload, failed save, defaults, low-battery disable and threshold OK
+Native startup: no V22 core loader/advertising patches, no boot erase, no automatic reconnect erase, original display and RGB defaults, instrumentation off
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+V20 integrated activity, widget and runtime limits verified; no second source rewrite
+Post-build verifier: correct V22 accepted, V20/V21, damaged and missing sources rejected for both roles
+Source integration: 32 native slots, independent widget profiles and additive RPC cases OK
+
+=== tests/test_v22_settings_host.py: PASS ===
+Confirmed original defects: invalid layer address passed to storage reader; out-of-range active BLE profile accepted.
+Real ZMK settings callbacks: malformed layer/profile/index records rejected; valid original records accepted; no unintended mutation.
+
+=== tests/test_v22_flash_package.py: PASS ===
+.....
+----------------------------------------------------------------------
+Ran 5 tests in 0.106s
+
+OK
+
+=== tests/test_v23_host.py: PASS ===
+......
+----------------------------------------------------------------------
+Ran 6 tests in 0.490s
+
+OK
+
+=== tests/test_v23_direct_host.py: PASS ===
+.....
+----------------------------------------------------------------------
+Ran 5 tests in 1.086s
+
+OK
+
+=== tests/test_v24_host.py: PASS ===
+V24 wire: all seven profiles, RGB, reset, malformed and out-of-range records
+V24 central: no boot reset; failed prepare/read/GO clear pending; six-key release and acknowledged erase
+V24 right: prepare is non-destructive; expired/incorrect GO rejected; one authorized erase despite link loss
+V24 independent flashes: all six persist separately; exact reset; full-record busy/failure/ack; reminder policy
+V24 transport: descriptor/MTU checks, accepted and rejected writes, late callback ownership, timeout and readback
+V24 right GATT: encrypted ordinary writes only, complete records, invalid/busy rejection and reset dispatch
+V24 integration guards: acknowledged encrypted full-record write; separate read tickets

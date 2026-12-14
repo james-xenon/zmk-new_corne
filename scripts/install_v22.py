@@ -21,6 +21,14 @@ static bool critical_warning_allowed(void) {
     for flag,i in [('false',2),('true',3)]:
         s=once(s,f'indicate_manual_layer_with_color(corne_style_manual_color({flag}));',f'indicate_manual_layer_with_color(corne_style_manual_color({flag}),{i});')
     s=once(s,'static bool battery_reminder_needed(void) {','static bool battery_reminder_needed(void) {\n    if(!corne_low_battery_reminder_enabled())return false;')
+    s=once(s,'static void refresh_battery_reminder(void) {\n',"""static void reschedule_battery_reminder(void) {
+    /* Only an explicit policy write replaces the current deadline. */
+    if(battery_reminder_needed())
+        k_work_reschedule(&battery_reminder_work,K_MSEC(corne_low_battery_interval()));
+    else k_work_cancel_delayable(&battery_reminder_work);
+}
+static void refresh_battery_reminder(void) {\n""")
+    s=once(s,"static void refresh_battery_reminder(void) {}", "static void refresh_battery_reminder(void) {}\nstatic void reschedule_battery_reminder(void) {}")
     s=once(s,'return battery_level <= CONFIG_WS2812_WIDGET_BATTERY_LEVEL_CRITICAL;','return battery_level <= corne_low_battery_threshold();')
     if s.count('K_MSEC(CONFIG_WS2812_WIDGET_BATTERY_REMINDER_INTERVAL_MS)')!=2:raise RuntimeError('V22 reminder anchor')
     s=s.replace('K_MSEC(CONFIG_WS2812_WIDGET_BATTERY_REMINDER_INTERVAL_MS)','K_MSEC(corne_low_battery_interval())')
@@ -41,6 +49,7 @@ def extend_v22_plan(base,role,edits,cm):
         if p in edits or p.exists():raise RuntimeError('V22 unexpected existing file '+str(p))
         put(p,(SRC/n).read_bytes())
     copy('corne_v22.h',src/'corne_v22.h')
+    copy('control_wire.h',src/'corne_control_wire.h')
     copy('resources.c',src/'corne_resources.c')
     # Validate stored indexes on the existing settings-load path only.
     if role=='left':
@@ -54,7 +63,7 @@ def extend_v22_plan(base,role,edits,cm):
     s=once(s,'    if (binding->param1 == CORNE_V21_POLICY_TAG) {','''    if ((binding->param1&0xffff0000u)==CORNE_FLASH_TAG) {
         extern bool corne_activity_remote_allowed(void);
         if(!corne_activity_remote_allowed())return -EBUSY;
-        return corne_flash_remote((binding->param1>>4)&7u,binding->param1&15u,(binding->param1>>7)&511u,(int32_t)binding->param2);
+        return -ENOTSUP; /* V24 requires a complete acknowledged record. */
     }
     if (binding->param1 == CORNE_V21_POLICY_TAG) {''')
     put(p,s)

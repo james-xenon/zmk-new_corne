@@ -39,12 +39,9 @@ static struct zmk_rpc_custom_subsystem_meta meta={
 ZMK_RPC_CUSTOM_SUBSYSTEM(corne__v21,&meta,handle_v21);
 ZMK_RPC_CUSTOM_SUBSYSTEM_RESPONSE_BUFFER(corne__v21,corne_v21_Response);
 static int rgb_peer(const int32_t *v) {
-    if (!corne_split_peer_connected()) return -ENOTCONN;
-    if (!corne_rgb_valid(v) || corne_activity_sleep_transition()) return -EBUSY;
-    struct zmk_behavior_binding b={.behavior_dev=DEVICE_DT_NAME(DT_NODELABEL(rgb_ug)),
-        .param1=corne_rgb_pack1(v),.param2=corne_rgb_pack2(v)};
-    struct zmk_behavior_binding_event ev={.position=0,.timestamp=k_uptime_get()};
-    return zmk_split_central_invoke_behavior(0,&b,ev,true);
+    if(!corne_split_peer_connected())return -ENOTCONN;
+    if(!corne_rgb_valid(v)||corne_activity_sleep_transition())return -EBUSY;
+    return corne_peer_command(CORNE_CONTROL_RGB,0,v,0);
 }
 static int monitor_peer(unsigned mode) {
     if (!corne_split_peer_connected()) return -ENOTCONN;
@@ -239,23 +236,11 @@ static int queue_peer(int32_t n){
     struct zmk_behavior_binding_event ev={.position=0,.timestamp=k_uptime_get()};
     return zmk_split_central_invoke_behavior(0,&b,ev,true);
 }
-/* A bounded explicit record, not a continuous split synchronization task.
- * Each transaction has a tag; missing fields never publish partial settings. */
-static unsigned flash_token;
-static int flash_peer_packet(unsigned profile,unsigned field,unsigned token,int32_t value){
-    struct zmk_behavior_binding b={.behavior_dev=DEVICE_DT_NAME(DT_NODELABEL(rgb_ug)),
-        .param1=CORNE_FLASH_TAG|(token<<7)|(profile<<4)|field,.param2=(uint32_t)value};
-    struct zmk_behavior_binding_event ev={.position=0,.timestamp=k_uptime_get()};
-    return zmk_split_central_invoke_behavior(0,&b,ev,true);
-}
+/* A complete independently validated flash record in one confirmed write. */
 static int flash_peer_record(unsigned profile,const int32_t *v,bool reset){
     if(!corne_split_peer_connected())return -ENOTCONN;
-    unsigned token=flash_token=flash_token%511+1;
-    if(reset)return flash_peer_packet(profile,14,token,0);
-    int rc=flash_peer_packet(profile,13,token,0);
-    for(unsigned i=0;!rc&&i<CORNE_FLASH_FIELDS;i++)rc=flash_peer_packet(profile,i,token,v[i]);
-    if(!rc)rc=flash_peer_packet(profile,15,token,0);
-    return rc;
+    if(corne_activity_sleep_transition())return -EBUSY;
+    return corne_peer_command(reset?CORNE_CONTROL_FLASH_RESET:CORNE_CONTROL_FLASH,profile,v,0);
 }
 static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) {
     corne_v21_Response *r=ZMK_RPC_CUSTOM_SUBSYSTEM_RESPONSE_BUFFER_ALLOCATE(corne__v21,encode);

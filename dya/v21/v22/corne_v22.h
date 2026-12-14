@@ -18,10 +18,22 @@ int corne_runtime_ht_target(unsigned index,const char **name);
 int corne_flash_get(unsigned profile,bool defaults,int32_t *v);
 int corne_flash_set(unsigned profile,const int32_t *v);
 int corne_flash_reset(unsigned profile);
-int corne_flash_remote(unsigned profile,unsigned field,unsigned token,int32_t value);
 int corne_rgb_remote(const int32_t *v);
 void corne_rgb_remote_status(int32_t *v);
 void corne_resources_heap(int32_t *v);
 void corne_resources_cpu(unsigned mode,int32_t *v);
 int corne_flash_remote_result(unsigned profile);
 bool corne_flash_valid(unsigned profile,const int32_t *v);
+
+/* Private split control channel; Studio RPC numbers/records are unchanged. */
+#define CORNE_CONTROL_RESET 1u
+#define CORNE_CONTROL_FLASH 2u
+#define CORNE_CONTROL_FLASH_RESET 3u
+#define CORNE_CONTROL_RGB 4u
+#define CORNE_CONTROL_SIZE 20u
+#define CORNE_CONTROL_MAGIC 0x434f5234u
+#define CORNE_FACTORY_ID_MASK 0x3fffffffu
+#define CORNE_FACTORY_GO (2u<<30)
+int corne_peer_command(unsigned kind,unsigned profile,const int32_t *values,uint32_t reset_id);
+int corne_peer_control_status(unsigned page,int32_t *values);
+int corne_flash_remote_record(unsigned profile,const int32_t *values,bool reset);

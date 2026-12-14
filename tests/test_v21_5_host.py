@@ -167,13 +167,15 @@ K_MSGQ_DEFINE(zmk_split_central_split_run_msgq, sizeof(struct central_cmd_wrappe
     else:raise AssertionError('duplicate hook accepted')
     assert 'corne_queue_put(0,' in right_hook('K_MSGQ_DEFINE(position_state_msgq, sizeof(char[POS_STATE_LEN]), CONFIG_ZMK_SPLIT_BLE_PERIPHERAL_POSITION_QUEUE_SIZE, 4);\nk_msgq_put(&position_state_msgq,position_state,K_MSEC(100));')
     assert 'corne_recovery_local_key(position,pressed)' in physical_hook('        raise_zmk_position_state_changed(\n            (struct zmk_position_state_changed){.source = ZMK_POSITION_STATE_CHANGE_SOURCE_LOCAL,')
-    assert 'corne_recovery_receive' in rgb_hook('#include "../corne_v21.h"\n#if !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)\n    if (binding->param1 == CORNE_V21_POLICY_TAG) {')
+    assert 'V24 factory reset requires the confirmed control channel' in rgb_hook('#include "../corne_v21.h"\n#if !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)\n    if (binding->param1 == CORNE_V21_POLICY_TAG) {')
     rpc=(ROOT/'dya/v21/corne_v21_rpc.c').read_text();assert all(f'case {i}:' in rpc for i in range(31,40))
     assert '#include <zmk/matrix.h>' in (ROOT/'dya/v21/extended/static_records.c').read_text()
     recovery=(SRC/'recovery.c').read_text();assert 'K_WORK_DELAYABLE_DEFINE' not in recovery and 'K_TIMER_DEFINE' not in recovery
-    assert recovery.index('right_phase(r.id,0,RESET_RIGHT)')<recovery.index('right_phase(r.id,FACTORY_COMMIT,RESET_ERASE)')<recovery.index('advance(RESET_LEFT)')<recovery.index('rc=send_reset(r.id|FACTORY_GO)')<recovery.index('rc=factory_erase(true)')
+    assert recovery.index('rc=right_prepare(id)')<recovery.index('rc=corne_peer_command(CORNE_CONTROL_RESET,0,NULL,id|CORNE_FACTORY_GO)')<recovery.index('return factory_erase(true)')
+    assert 'if(rc)return rc;' in recovery[recovery.index('id|CORNE_FACTORY_GO);'):recovery.index('return factory_erase(true)')]
+    assert 'settings_save_one(' not in recovery and 'finish_locked' in recovery
     assert 'static int factory_erase(bool execute)' in recovery and 'SYS_INIT(' not in recovery
     assert 'FIXED_PARTITION_ID(storage_partition)' in recovery and 'nvs_clear(fs)' in recovery
     assert 'settings_delete' not in recovery and 'sys_reboot' in recovery
-    print('source guards: exact port anchors, no chord timer, right-before-left durable reset ordering, compile correction and additive RPCs')
+    print('source guards: exact port anchors, no chord timer, acknowledged prepare/GO reset ordering, compile correction and additive RPCs')
 if __name__=='__main__':main()

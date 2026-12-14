@@ -8,6 +8,7 @@ static struct flash_record flash_profiles[CORNE_FLASH_PROFILES];
 static struct k_spinlock flash_lock;
 K_MUTEX_DEFINE(flash_writer);
 static void refresh_battery_reminder(void);
+static void reschedule_battery_reminder(void);
 bool corne_flash_valid(unsigned i,const int32_t *v){
     if(i>=CORNE_FLASH_PROFILES)return false;
     if(i==6)return (v[0]==0||v[0]==1)&&v[1]>=1&&v[1]<=30&&
@@ -72,17 +73,24 @@ int corne_flash_set(unsigned i,const int32_t *v){
     struct flash_record before=flash_read(i);
     int rc=memcmp(&before,&next,sizeof(next))?flash_commit(i,&next):0;
     k_mutex_unlock(&flash_writer);
-    if(!rc&&i==6)refresh_battery_reminder();
+    if(!rc&&(i==5||i==6))reschedule_battery_reminder();
     return rc;
 }
 int corne_flash_reset(unsigned i){
     if(i>=CORNE_FLASH_PROFILES)return -ERANGE;
     if(corne_activity_sleep_transition())return -EBUSY;
     k_mutex_lock(&flash_writer,K_FOREVER);
-    struct flash_record before=flash_read(i),empty={0};
-    int rc=before.schema?flash_commit(i,&empty):0;
+    struct flash_record before=flash_read(i),next={0};
+    int32_t compiled[CORNE_FLASH_FIELDS],fallback[CORNE_FLASH_FIELDS];
+    flash_defaults(i,true,compiled);flash_defaults(i,false,fallback);
+    /* Removing an override is sufficient only if legacy fallback matches
+     * compiled defaults. Otherwise persist this profile's own defaults. */
+    if(memcmp(compiled,fallback,sizeof(compiled))){
+        next.schema=FLASH_SCHEMA;memcpy(next.v,compiled,sizeof(next.v));
+    }
+    int rc=memcmp(&before,&next,sizeof(next))?flash_commit(i,&next):0;
     k_mutex_unlock(&flash_writer);
-    if(!rc&&i==6)refresh_battery_reminder();
+    if(!rc&&(i==5||i==6))reschedule_battery_reminder();
     return rc;
 }
 static struct indicator_request corne_flash_apply(unsigned i,struct indicator_request request){
@@ -93,36 +101,51 @@ static struct indicator_request corne_flash_apply(unsigned i,struct indicator_re
 }
 static bool corne_low_battery_enabled(void){int32_t v[CORNE_FLASH_FIELDS];corne_flash_get(6,false,v);return v[0];}
 static int32_t corne_low_battery_threshold(void){int32_t v[CORNE_FLASH_FIELDS];corne_flash_get(6,false,v);return v[1];}
-static bool corne_low_battery_reminder_enabled(void){int32_t v[CORNE_FLASH_FIELDS];corne_flash_get(6,false,v);return v[0]&&v[2];}
+static bool corne_low_battery_reminder_enabled(void){
+    int32_t v[CORNE_FLASH_FIELDS];corne_flash_get(6,false,v);
+    if(!v[0]||!v[2])return false;
+    corne_flash_get(5,false,v);return v[6]!=0;
+}
 static int32_t corne_low_battery_interval(void){int32_t v[CORNE_FLASH_FIELDS];corne_flash_get(6,false,v);return v[3];}
 #if !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
-struct flash_command{uint8_t index,field;uint16_t token;int32_t value;};
-struct flash_stage{uint8_t mask;bool started;uint16_t token;int32_t v[CORNE_FLASH_FIELDS];};
-static struct flash_stage flash_stages[CORNE_FLASH_PROFILES];
+/* One complete accepted request. No partial staging, token collision or
+ * nine-command queue burst. Report EINPROGRESS before acknowledging. */
+struct flash_command {unsigned index;bool reset;int32_t v[CORNE_FLASH_FIELDS];};
+static struct flash_command flash_job;
 static int32_t flash_result[CORNE_FLASH_PROFILES]={-EAGAIN,-EAGAIN,-EAGAIN,-EAGAIN,-EAGAIN,-EAGAIN,-EAGAIN};
 static struct k_spinlock flash_result_lock;
-K_MSGQ_DEFINE(flash_queue,sizeof(struct flash_command),16,4);
-static void flash_set_result(unsigned i,int rc){
-    k_spinlock_key_t k=k_spin_lock(&flash_result_lock);flash_result[i]=rc;k_spin_unlock(&flash_result_lock,k);
+static bool flash_busy;
+extern bool corne_activity_note_remote(void);
+extern bool corne_recovery_pending(void);
+int corne_flash_remote_result(unsigned i){
+    if(i>=CORNE_FLASH_PROFILES)return -ERANGE;
+    k_spinlock_key_t k=k_spin_lock(&flash_result_lock);
+    int rc=flash_result[i];k_spin_unlock(&flash_result_lock,k);return rc;
 }
-int corne_flash_remote_result(unsigned i){if(i>=CORNE_FLASH_PROFILES)return -ERANGE;k_spinlock_key_t k=k_spin_lock(&flash_result_lock);int rc=flash_result[i];k_spin_unlock(&flash_result_lock,k);return rc;}
 static void flash_worker(struct k_work *work){
-    ARG_UNUSED(work);struct flash_command c;
-    while(k_msgq_get(&flash_queue,&c,K_NO_WAIT)==0){
-        struct flash_stage *s=&flash_stages[c.index];
-        if(c.field==13){s->mask=0;s->started=true;s->token=c.token;flash_set_result(c.index,-EINPROGRESS);}
-        else if(c.field==14){s->started=false;flash_set_result(c.index,corne_flash_reset(c.index));}
-        else if(c.field==15){
-            int rc=s->started&&s->token==c.token&&s->mask==0x7f?corne_flash_set(c.index,s->v):-EINVAL;
-            s->started=false;s->mask=0;flash_set_result(c.index,rc);
-        }else if(s->started&&s->token==c.token){s->v[c.field]=c.value;s->mask|=BIT(c.field);}
-    }
+    ARG_UNUSED(work);
+    k_spinlock_key_t k=k_spin_lock(&flash_result_lock);
+    struct flash_command c=flash_job;
+    k_spin_unlock(&flash_result_lock,k);
+    int rc=(!corne_recovery_pending()&&corne_activity_note_remote())?
+        (c.reset?corne_flash_reset(c.index):corne_flash_set(c.index,c.v)):-EBUSY;
+    k=k_spin_lock(&flash_result_lock);
+    flash_result[c.index]=rc;flash_busy=false;k_spin_unlock(&flash_result_lock,k);
 }
 K_WORK_DEFINE(flash_work,flash_worker);
-int corne_flash_remote(unsigned index,unsigned field,unsigned token,int32_t value){
-    if(index>=CORNE_FLASH_PROFILES||(field>=CORNE_FLASH_FIELDS&&(field<13||field>15))||!token||token>511)return -ERANGE;
-    struct flash_command c={index,field,token,value};int rc=k_msgq_put(&flash_queue,&c,K_NO_WAIT);
-    if(rc){flash_set_result(index,rc);return rc;}
-    rc=k_work_submit(&flash_work);return rc<0?rc:0;
+int corne_flash_remote_record(unsigned index,const int32_t *v,bool reset){
+    if(index>=CORNE_FLASH_PROFILES||(!reset&&(!v||!corne_flash_valid(index,v))))return -ERANGE;
+    if(corne_activity_sleep_transition()||corne_recovery_pending())return -EBUSY;
+    k_spinlock_key_t k=k_spin_lock(&flash_result_lock);
+    if(flash_busy){k_spin_unlock(&flash_result_lock,k);return -EBUSY;}
+    flash_busy=true;flash_job=(struct flash_command){.index=index,.reset=reset};
+    if(!reset)memcpy(flash_job.v,v,sizeof(flash_job.v));
+    flash_result[index]=-EINPROGRESS;k_spin_unlock(&flash_result_lock,k);
+    int rc=k_work_submit(&flash_work);
+    if(rc<0){
+        k=k_spin_lock(&flash_result_lock);flash_result[index]=rc;flash_busy=false;
+        k_spin_unlock(&flash_result_lock,k);
+    }
+    return rc<0?rc:0;
 }
 #endif

@@ -129,6 +129,7 @@ FLASH_STUB=r"""
 #define CONFIG_WS2812_WIDGET_BATTERY_REMINDER_INTERVAL_MS 60000
 static int refreshes;
 static void refresh_battery_reminder(void){refreshes++;}
+static void reschedule_battery_reminder(void){refresh_battery_reminder();}
 """
 FLASH_TEST=r"""
 int main(void){
@@ -167,7 +168,7 @@ def test_ble_startup():
     assert 'SYS_INIT(' not in recovery and 'settings_load_subtree_direct(' not in recovery
     assert 'factory_before_settings' not in recovery
     assert 'BT_CONN_CB_DEFINE' not in recovery
-    assert '"corne_factory_safe/state"' in recovery
+    assert 'ignore_old_recovery' in recovery and 'settings_save_one(' not in recovery
     assert recovery.count('factory_erase(true)')==2
     assert 'advance(RESET_LEFT|RESET_ERASE|RESET_DONE)' not in recovery
     for match in re.finditer(r'void corne_recovery_boot_ready\(void\)\{([^}]+)\}',recovery):
@@ -221,7 +222,7 @@ def main():
     test_ble_startup()
     test_post_build_verifier()
     r=(ROOT/'dya/v21/final/recovery.c').read_text()
-    erase_fn=r[r.index('extern struct k_mutex settings_lock;'):r.index('static int commit(')]
+    erase_fn=r[r.index('extern struct k_mutex settings_lock;'):r.index('static void publish_locked(')]
     compile_run('v22-factory',FACTORY_STUB+erase_fn+FACTORY_TEST)
     devices=''.join(f'static const struct behavior_hold_tap_config cfg{i}={{.hold_behavior_dev="none",.tap_behavior_dev="none",.tapping_term_ms=200}};\nstatic const struct device corneht{i}={{"corneht{i}",&cfg{i}}};\n' for i in range(32))
     compile_run('v22-ht',STUB+HT_STUB+devices+fragment(SRC/'runtime_ht.inc')+HT_TEST)

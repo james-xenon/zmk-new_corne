@@ -11,6 +11,9 @@
 #include "corne_v21.h"
 #include "corne_final_api.h"
 #include "corne_v22.h"
+#include "corne_control_wire.h"
+#include <zephyr/sys/atomic.h>
+#include <errno.h>
 #define CORNE_UUID(page) BT_UUID_128_ENCODE(0x6d2ae621,0x4ca0,0x46ae,0x9a33,0x2c6e21000000ULL+(page))
 #define CORNE_UUID_PTR(page) BT_UUID_DECLARE_128(CORNE_UUID(page))
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
@@ -22,30 +25,45 @@ static uint32_t ticket;
 static int status=-ENOENT;
 static unsigned selected_page;
 static int32_t result[4];
+static struct bt_conn *read_conn;
+static int64_t read_started;
 static void choose_conn(struct bt_conn *conn,void *data){
     struct bt_conn **chosen=data;struct bt_conn_info info;
     /* This board is central to exactly one BLE peer and peripheral to hosts. */
-    if(!*chosen&&!bt_conn_get_info(conn,&info)&&info.role==BT_CONN_ROLE_CENTRAL)*chosen=bt_conn_ref(conn);
+    if(!*chosen&&!bt_conn_get_info(conn,&info)&&info.role==BT_CONN_ROLE_CENTRAL&&info.state==BT_CONN_STATE_CONNECTED)*chosen=bt_conn_ref(conn);
 }
 static uint8_t read_result(struct bt_conn *conn,uint8_t err,struct bt_gatt_read_params *p,const void *data,uint16_t len){
-    ARG_UNUSED(conn);ARG_UNUSED(p);k_spinlock_key_t k=k_spin_lock(&read_lock);
+    ARG_UNUSED(p);k_spinlock_key_t k=k_spin_lock(&read_lock);
+    if(conn!=read_conn){k_spin_unlock(&read_lock,k);return BT_GATT_ITER_STOP;}
+    struct bt_conn *held=read_conn;read_conn=NULL;
     if(err||!data||len!=16)status=-EIO;
     else{for(unsigned i=0;i<4;i++)result[i]=(int32_t)sys_get_le32((const uint8_t*)data+4*i);status=0;}
-    k_spin_unlock(&read_lock,k);return BT_GATT_ITER_STOP;
+    k_spin_unlock(&read_lock,k);bt_conn_unref(held);return BT_GATT_ITER_STOP;
 }
 int corne_peer_read(unsigned page,int32_t *out){
     if(page>13&&(page<16||page>73||page==59))return -ERANGE;
     k_mutex_lock(&read_mutex,K_FOREVER);k_spinlock_key_t k=k_spin_lock(&read_lock);
-    if(status==-EINPROGRESS){k_spin_unlock(&read_lock,k);k_mutex_unlock(&read_mutex);return -EBUSY;}
+    if(status==-EINPROGRESS){
+        /* Cancel only our own timed-out request. The callback still owns
+         * params until completion; never recycle it prematurely. */
+        struct bt_conn *expired=read_conn&&k_uptime_get()-read_started>=5000?bt_conn_ref(read_conn):NULL;
+        k_spin_unlock(&read_lock,k);
+        if(expired){bt_gatt_cancel(expired,&params);bt_conn_unref(expired);}
+        k_mutex_unlock(&read_mutex);return -EBUSY;
+    }
     if(++ticket>INT32_MAX)ticket=1;out[0]=ticket;selected_page=page;status=-EINPROGRESS;k_spin_unlock(&read_lock,k);
     struct bt_conn *conn=NULL;bt_conn_foreach(BT_CONN_TYPE_LE,choose_conn,&conn);
     int rc=-ENOTCONN;
     if(conn){
         struct bt_uuid_128 u=BT_UUID_INIT_128(CORNE_UUID(page));uuid=u;
         params=(struct bt_gatt_read_params){.func=read_result,.handle_count=0,.by_uuid={.start_handle=1,.end_handle=0xffff,.uuid=&uuid.uuid}};
+        k=k_spin_lock(&read_lock);read_conn=bt_conn_ref(conn);read_started=k_uptime_get();k_spin_unlock(&read_lock,k);
         rc=bt_gatt_read(conn,&params);bt_conn_unref(conn);
     }
-    if(rc){k=k_spin_lock(&read_lock);status=rc;k_spin_unlock(&read_lock,k);}
+    if(rc){
+        k=k_spin_lock(&read_lock);struct bt_conn *held=read_conn;read_conn=NULL;status=rc;k_spin_unlock(&read_lock,k);
+        if(held)bt_conn_unref(held);
+    }
     k_mutex_unlock(&read_mutex);return rc;
 }
 int corne_peer_result(unsigned id,int32_t *out){
@@ -53,6 +71,109 @@ int corne_peer_result(unsigned id,int32_t *out){
     if(!rc){out[0]=selected_page;for(unsigned i=0;i<4;i++)out[i+1]=result[i];}
     k_spin_unlock(&read_lock,k);return rc;
 }
+
+/* Explicit control only, no background polling or changes to the HID/split
+ * event queues. A dedicated worker keeps ATT call depth off the RPC stack.
+ * Separate read parameters prevent Studio tickets from being overwritten
+ * by the factory-reset handshake. */
+K_MUTEX_DEFINE(control_mutex);
+K_SEM_DEFINE(control_request,0,1);
+K_SEM_DEFINE(control_done,0,1);
+static struct {
+    unsigned page;
+    bool write;
+    uint8_t packet[CORNE_CONTROL_SIZE];
+    int32_t values[4];
+    int rc;
+} control_job;
+static struct bt_gatt_read_params control_read_params;
+static struct bt_gatt_write_params control_write_params;
+static struct bt_uuid_128 control_uuid;
+static uint8_t control_wire[CORNE_CONTROL_SIZE];
+static int32_t control_values[4];
+static uint16_t control_handle;
+static int control_error;
+static atomic_t control_inflight;
+
+static uint8_t control_read_result(struct bt_conn *conn,uint8_t err,
+        struct bt_gatt_read_params *p,const void *data,uint16_t len){
+    ARG_UNUSED(conn);
+    control_error=err||!data||len!=16?-EIO:0;
+    if(!control_error){
+        /* In the pinned Zephyr 3.5 parse_read_by_uuid(), start_handle is
+         * updated to the actual attribute handle before this callback. */
+        control_handle=p->by_uuid.start_handle;
+        for(unsigned i=0;i<4;i++)control_values[i]=(int32_t)sys_get_le32((const uint8_t*)data+4*i);
+    }
+    atomic_clear(&control_inflight);return BT_GATT_ITER_STOP;
+}
+static void control_write_result(struct bt_conn *conn,uint8_t err,struct bt_gatt_write_params *p){
+    ARG_UNUSED(conn);ARG_UNUSED(p);
+    control_error=err==0?0:err==0x80?-EBUSY:err==0x81?-EINVAL:err==0x82?-EAGAIN:-EIO;
+    atomic_clear(&control_inflight);
+}
+static int control_wait(struct bt_conn *conn,void *p,int rc){
+    if(rc){atomic_clear(&control_inflight);return rc;}
+    for(unsigned i=0;i<80;i++){
+        if(!atomic_get(&control_inflight))return control_error;
+        k_sleep(K_MSEC(50));
+    }
+    if(!atomic_get(&control_inflight))return control_error;
+    /* Cancellation may call our callback synchronously. If already in
+     * RX, leave the buffer owned until that callback actually completes. */
+    bt_gatt_cancel(conn,p);
+    return -ETIMEDOUT;
+}
+static int control_read_page(struct bt_conn *conn,unsigned page){
+    if(atomic_get(&control_inflight))return -EBUSY;
+    struct bt_uuid_128 u=BT_UUID_INIT_128(CORNE_UUID(page));control_uuid=u;
+    control_read_params=(struct bt_gatt_read_params){.func=control_read_result,.handle_count=0,
+        .by_uuid={.start_handle=1,.end_handle=0xffff,.uuid=&control_uuid.uuid}};
+    control_handle=0;atomic_set(&control_inflight,1);
+    return control_wait(conn,&control_read_params,bt_gatt_read(conn,&control_read_params));
+}
+static int control_send(struct bt_conn *conn,const uint8_t *packet){
+    int rc=control_read_page(conn,59);
+    if(rc)return rc;
+    if((uint32_t)control_values[0]!=CORNE_CONTROL_MAGIC||control_values[1]!=1||
+       control_values[2]!=CORNE_CONTROL_SIZE||!control_handle)return -EPROTONOSUPPORT;
+    /* Only a Write Request, never Prepare/Execute or Write Command. */
+    if(bt_gatt_get_mtu(conn)<CORNE_CONTROL_SIZE+3)return -EMSGSIZE;
+    memcpy(control_wire,packet,sizeof(control_wire));
+    control_write_params=(struct bt_gatt_write_params){.func=control_write_result,
+        .handle=control_handle,.offset=0,.data=control_wire,.length=sizeof(control_wire)};
+    atomic_set(&control_inflight,1);
+    return control_wait(conn,&control_write_params,bt_gatt_write(conn,&control_write_params));
+}
+static void control_thread(void *a,void *b,void *c){
+    ARG_UNUSED(a);ARG_UNUSED(b);ARG_UNUSED(c);
+    for(;;){
+        k_sem_take(&control_request,K_FOREVER);
+        struct bt_conn *conn=NULL;bt_conn_foreach(BT_CONN_TYPE_LE,choose_conn,&conn);
+        int rc=-ENOTCONN;
+        if(conn){
+            rc=control_job.write?control_send(conn,control_job.packet):control_read_page(conn,control_job.page);
+            if(!rc&&!control_job.write)memcpy(control_job.values,control_values,sizeof(control_job.values));
+            bt_conn_unref(conn);
+        }
+        control_job.rc=rc;k_sem_give(&control_done);
+    }
+}
+K_THREAD_DEFINE(corne_control_worker,3072,control_thread,NULL,NULL,NULL,7,0,0);
+static int control_run(const uint8_t *packet,unsigned page,int32_t *out){
+    if(k_mutex_lock(&control_mutex,K_NO_WAIT))return -EBUSY;
+    control_job.write=packet!=NULL;control_job.page=page;
+    if(packet)memcpy(control_job.packet,packet,sizeof(control_job.packet));
+    k_sem_give(&control_request);k_sem_take(&control_done,K_FOREVER);
+    int rc=control_job.rc;
+    if(!rc&&out)memcpy(out,control_job.values,sizeof(control_job.values));
+    k_mutex_unlock(&control_mutex);return rc;
+}
+int corne_peer_command(unsigned kind,unsigned profile,const int32_t *v,uint32_t reset_id){
+    uint8_t packet[CORNE_CONTROL_SIZE];int rc=corne_control_encode(packet,kind,profile,v,reset_id);
+    return rc?rc:control_run(packet,0,NULL);
+}
+int corne_peer_control_status(unsigned page,int32_t *v){return control_run(NULL,page,v);}
 #else
 extern int corne_battery_read_percent(void);
 static ssize_t peer_page(struct bt_conn *conn,const struct bt_gatt_attr *attr,void *buf,uint16_t len,uint16_t offset){
@@ -83,6 +204,36 @@ static ssize_t peer_page(struct bt_conn *conn,const struct bt_gatt_attr *attr,vo
     uint8_t data[16];for(unsigned i=0;i<4;i++)sys_put_le32((uint32_t)v[i],data+4*i);
     return bt_gatt_attr_read(conn,attr,buf,len,offset,data,sizeof(data));
 }
+
+/* Encrypted split link; validate the full command before enqueueing.
+ * The right half has one bonded split central. No flash operations in RX. */
+static ssize_t control_descriptor(struct bt_conn *conn,const struct bt_gatt_attr *attr,
+        void *buf,uint16_t len,uint16_t offset){
+    uint8_t data[16]={0};sys_put_le32(CORNE_CONTROL_MAGIC,data);
+    sys_put_le32(1,data+4);sys_put_le32(CORNE_CONTROL_SIZE,data+8);
+    return bt_gatt_attr_read(conn,attr,buf,len,offset,data,sizeof(data));
+}
+static ssize_t control_receive(struct bt_conn *conn,const struct bt_gatt_attr *attr,
+        const void *buf,uint16_t len,uint16_t offset,uint8_t flags){
+    ARG_UNUSED(attr);
+    struct bt_conn_info info;
+    if(flags||bt_conn_get_info(conn,&info)||info.role!=BT_CONN_ROLE_PERIPHERAL||
+       info.state!=BT_CONN_STATE_CONNECTED||bt_conn_get_security(conn)<BT_SECURITY_L2)
+        return BT_GATT_ERR(BT_ATT_ERR_WRITE_NOT_PERMITTED);
+    if(offset)return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
+    if(len!=CORNE_CONTROL_SIZE)return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+    struct corne_control_record r;
+    int rc=corne_control_decode(buf,&r);
+    if(rc)return BT_GATT_ERR(0x81);
+    extern bool corne_activity_remote_allowed(void);
+    if(!corne_activity_remote_allowed())return BT_GATT_ERR(0x80);
+    if(r.kind==CORNE_CONTROL_RESET)rc=corne_recovery_receive(r.reset_id);
+    else if(corne_recovery_pending())rc=-EBUSY;
+    else if(r.kind==CORNE_CONTROL_RGB)rc=corne_rgb_remote(r.v);
+    else rc=corne_flash_remote_record(r.profile,r.v,r.kind==CORNE_CONTROL_FLASH_RESET);
+    if(rc)return BT_GATT_ERR(rc==-EBUSY?0x80:rc==-EAGAIN?0x82:rc==-EINVAL||rc==-ERANGE?0x81:0x83);
+    return len;
+}
 #define CORNE_PAGE(n) BT_GATT_CHARACTERISTIC(CORNE_UUID_PTR(n),BT_GATT_CHRC_READ,BT_GATT_PERM_READ_ENCRYPT,peer_page,NULL,(void*)(uintptr_t)(n)),
 /* Only actual right matrix cells, plus a few reserved slots; generated
  * count is bounded by the Corne matrix (5 rows x 7 columns). */
@@ -96,5 +247,7 @@ BT_GATT_SERVICE_DEFINE(corne_v21_readback,
     CORNE_PAGE(44) CORNE_PAGE(45) CORNE_PAGE(46) CORNE_PAGE(47) CORNE_PAGE(48) CORNE_PAGE(49) CORNE_PAGE(50)
     CORNE_PAGE(51) CORNE_PAGE(52) CORNE_PAGE(53) CORNE_PAGE(54) CORNE_PAGE(55) CORNE_PAGE(56) CORNE_PAGE(57) CORNE_PAGE(58)
     CORNE_PAGE(60) CORNE_PAGE(61) CORNE_PAGE(62) CORNE_PAGE(63) CORNE_PAGE(64) CORNE_PAGE(65) CORNE_PAGE(66) CORNE_PAGE(67) CORNE_PAGE(68) CORNE_PAGE(69) CORNE_PAGE(70) CORNE_PAGE(71) CORNE_PAGE(72) CORNE_PAGE(73)
+    BT_GATT_CHARACTERISTIC(CORNE_UUID_PTR(59),BT_GATT_CHRC_READ|BT_GATT_CHRC_WRITE,
+        BT_GATT_PERM_READ_ENCRYPT|BT_GATT_PERM_WRITE_ENCRYPT,control_descriptor,control_receive,NULL)
 );
 #endif

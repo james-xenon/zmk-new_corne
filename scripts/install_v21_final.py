@@ -38,7 +38,7 @@ def rgb_hook(s):
         extern bool corne_activity_remote_allowed(void);
         if(!corne_activity_remote_allowed())return -EBUSY;
         if(binding->param1==CORNE_QUEUE_TAG)return corne_queue_remote((int32_t)binding->param2);
-        return corne_recovery_receive(binding->param2);
+        return -ENOTSUP; /* V24 factory reset requires the confirmed control channel. */
     }
     if (binding->param1 == CORNE_V21_POLICY_TAG) {''')
 
