@@ -1,5 +1,5 @@
-/* SPDX-License-Identifier: MIT. On-demand, read-only split status; no CCC,
- * advertising, retries, periodic polling or extra connection. */
+/* SPDX-License-Identifier: MIT. Split messages over the existing link.
+ * Legacy ATT remains for the unchanged factory-reset handshake. */
 #include <zephyr/kernel.h>
 #include <string.h>
 #include <zephyr/bluetooth/bluetooth.h>
@@ -12,6 +12,7 @@
 #include "corne_final_api.h"
 #include "corne_v22.h"
 #include "corne_control_wire.h"
+#include "corne_message_wire.h"
 #include <zephyr/sys/atomic.h>
 #include <errno.h>
 #define CORNE_UUID(page) BT_UUID_128_ENCODE(0x6d2ae621,0x4ca0,0x46ae,0x9a33,0x2c6e21000000ULL+(page))
@@ -22,7 +23,10 @@ static void choose_conn(struct bt_conn *conn,void *data){
     /* This board is central to exactly one BLE peer and peripheral to hosts. */
     if(!*chosen&&!bt_conn_get_info(conn,&info)&&info.role==BT_CONN_ROLE_CENTRAL&&info.state==BT_CONN_STATE_CONNECTED)*chosen=bt_conn_ref(conn);
 }
-/* Single ATT lane: every accepted read or write owns the worker and its
+#include "corne_message_client.inc"
+/* Single worker for messages, legacy reset, and the local stamp.
+ * Legacy GATT request storage is used only by factory reset.
+ * Every accepted job owns the worker and its
  * parameters until completion. Public RPC read tickets are independent
  * of the internal reset handshake's result buffer. */
 K_MUTEX_DEFINE(control_mutex);
@@ -122,9 +126,16 @@ static void control_step(void){
     }else{
         struct bt_conn *conn=NULL;bt_conn_foreach(BT_CONN_TYPE_LE,choose_conn,&conn);
         if(conn){
-            rc=control_job.write?control_send(conn,control_job.packet):
-                control_read_page_mode(conn,control_job.page,control_job.async_read);
-            if(!rc&&!control_job.write)memcpy(control_job.values,control_values,sizeof(control_job.values));
+            if(control_job.async_read||(control_job.write&&control_job.packet[1]!=CORNE_CONTROL_RESET)){
+                rc=corne_message_exchange(conn,control_job.write?control_job.packet:NULL,
+                    control_job.page,control_job.values);
+                if(!rc&&control_job.write&&!corne_msg_matches_write(control_job.packet,control_job.values))
+                    rc=-EAGAIN;
+            }else{
+                /* The factory-reset prepare/status/GO handshake is unchanged. */
+                rc=control_job.write?control_send(conn,control_job.packet):control_read_page(conn,control_job.page);
+                if(!rc&&!control_job.write)memcpy(control_job.values,control_values,sizeof(control_job.values));
+            }
             bt_conn_unref(conn);
         }
     }
@@ -148,8 +159,8 @@ static int control_run(const uint8_t *packet,unsigned page,int32_t *out){
     /* A write/reset has priority over starting a new public read. Drain at
      * most one accepted read. The worker never needs this mutex. */
     for(unsigned i=0;i<90&&atomic_get(&control_job_busy);i++)k_sleep(K_MSEC(50));
-    if((atomic_get(&control_inflight)&&(packet||page!=UINT32_MAX))||
-       !atomic_cas(&control_job_busy,0,1)){
+    bool legacy=packet?packet[1]==CORNE_CONTROL_RESET:page!=UINT32_MAX;
+    if((legacy&&atomic_get(&control_inflight))||!atomic_cas(&control_job_busy,0,1)){
         k_mutex_unlock(&control_mutex);return -EBUSY;
     }
     control_job.async_read=false;control_job.write=packet!=NULL;control_job.page=page;
@@ -166,9 +177,9 @@ int corne_peer_command(unsigned kind,unsigned profile,const int32_t *v,uint32_t 
 int corne_peer_control_status(unsigned page,int32_t *v){return control_run(NULL,page,v);}
 int corne_cache_stamp(int32_t *v){return control_run(NULL,UINT32_MAX,v);}
 int corne_peer_read(unsigned page,int32_t *out){
-    if(page>13&&(page<16||page>73||page==59))return -ERANGE;
+    if(!corne_msg_page_valid(page))return -ERANGE;
     if(k_mutex_lock(&control_mutex,K_NO_WAIT))return -EBUSY;
-    if(atomic_get(&control_inflight)||!atomic_cas(&control_job_busy,0,1)){
+    if(!atomic_cas(&control_job_busy,0,1)){
         k_mutex_unlock(&control_mutex);return -EBUSY;
     }
     k_spinlock_key_t key=k_spin_lock(&ticket_lock);
@@ -186,18 +197,18 @@ int corne_peer_result(unsigned id,int32_t *out){
 }
 #else
 extern int corne_battery_read_percent(void);
-static ssize_t peer_page(struct bt_conn *conn,const struct bt_gatt_attr *attr,void *buf,uint16_t len,uint16_t offset){
-    unsigned page=(uintptr_t)attr->user_data;int32_t v[4]={0};
+static int peer_values(unsigned page,int32_t *v){
+    memset(v,0,4*sizeof(int32_t));
     if(page==0){struct corne_v18_limits limits=corne_v18_get_limits();v[0]=limits.idle_ms;v[1]=limits.sleep_ms;v[2]=corne_battery_read_percent();v[3]=corne_v21_watchdog_enabled();}
-    else if(page==1||page==2){int32_t a[CORNE_V21_RGB_VALUES];if(corne_v21_rgb_try_get(a))return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);for(unsigned i=0;i<4;i++)if((page-1)*4+i<CORNE_V21_RGB_VALUES)v[i]=a[(page-1)*4+i];}
+    else if(page==1||page==2){int32_t a[CORNE_V21_RGB_VALUES];int rc=corne_v21_rgb_try_get(a);if(rc)return rc;for(unsigned i=0;i<4;i++)if((page-1)*4+i<CORNE_V21_RGB_VALUES)v[i]=a[(page-1)*4+i];}
     else if(page>=3&&page<=6){int32_t a[CORNE_STYLE_COUNT];corne_style_get(false,a);for(unsigned i=0;i<4;i++)if((page-3)*4+i<CORNE_STYLE_COUNT)v[i]=a[(page-3)*4+i];}
     else if(page==7){corne_radio_status(0,false,v);}
     else if(page==8){corne_stack_get(v);}
     else if(page==9){corne_widget_policy_get(0,v);}
-    else if(page==10||page==13){int32_t a[6];if(corne_queue_status(0,a))return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);if(page==10)memcpy(v,a,4*sizeof(int32_t));else{v[0]=a[4];v[1]=a[5];v[2]=CORNE_SERVICE_SCHEMA;}}
+    else if(page==10||page==13){int32_t a[6];if(corne_queue_status(0,a))return -EIO;if(page==10)memcpy(v,a,4*sizeof(int32_t));else{v[0]=a[4];v[1]=a[5];v[2]=CORNE_SERVICE_SCHEMA;}}
     else if(page==11){int32_t a[12];corne_link_status(0,a);v[0]=a[2];v[1]=a[3];v[2]=a[4];v[3]=a[8];}
     else if(page==12){corne_recovery_peer_status(v);}
-    else if(page>=16&&page<=50){int32_t a[5];if(corne_raw_get(page-16,a))return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);for(unsigned i=0;i<4;i++)v[i]=a[i];}
+    else if(page>=16&&page<=50){int32_t a[5];if(corne_raw_get(page-16,a))return -EIO;for(unsigned i=0;i<4;i++)v[i]=a[i];}
     else if(page==51)corne_resources_memory(v);
     else if(page==52)corne_resources_uptime(v);
     else if(page==53)corne_resources_heap(v);
@@ -206,14 +217,34 @@ static ssize_t peer_page(struct bt_conn *conn,const struct bt_gatt_attr *attr,vo
     else if(page==58)corne_rgb_remote_status(v);
     else if(page>=60&&page<=73){
         unsigned i=(page-60)/2,half=(page-60)%2;
-        int32_t a[CORNE_FLASH_FIELDS];if(corne_flash_get(i,false,a))return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
+        int32_t a[CORNE_FLASH_FIELDS];if(corne_flash_get(i,false,a))return -EIO;
         for(unsigned j=0;j<4;j++)if(half*4+j<CORNE_FLASH_FIELDS)v[j]=a[half*4+j];
         if(half)v[3]=corne_flash_remote_result(i);
     }
-    else return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
+    else if(page==CORNE_MSG_RGB_PAGE||(page>=CORNE_MSG_FLASH_PAGE&&page<=CORNE_MSG_LAST_PAGE)){
+        int32_t a[7];uint8_t packet[20];int rc;
+        if(page==CORNE_MSG_RGB_PAGE){
+            rc=corne_v21_rgb_get(a);
+            if(!rc)rc=corne_control_encode(packet,CORNE_CONTROL_RGB,0,a,0);
+        }else{
+            unsigned i=page-CORNE_MSG_FLASH_PAGE;
+            rc=corne_flash_get(i,false,a);
+            if(!rc)rc=corne_control_encode(packet,CORNE_CONTROL_FLASH,i,a,0);
+            if(!rc)sys_put_le16((uint16_t)corne_flash_remote_result(i),packet+18);
+        }
+        if(rc)return rc;
+        corne_msg_payload_words(packet,v);
+    }
+    else return -ERANGE;
+    return 0;
+}
+static ssize_t peer_page(struct bt_conn *conn,const struct bt_gatt_attr *attr,void *buf,uint16_t len,uint16_t offset){
+    int32_t v[4];int rc=peer_values((uintptr_t)attr->user_data,v);
+    if(rc)return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
     uint8_t data[16];for(unsigned i=0;i<4;i++)sys_put_le32((uint32_t)v[i],data+4*i);
     return bt_gatt_attr_read(conn,attr,buf,len,offset,data,sizeof(data));
 }
+#include "corne_message_server.inc"
 
 /* Encrypted split link; validate the full command before enqueueing.
  * The right half has one bonded split central. No flash operations in RX. */

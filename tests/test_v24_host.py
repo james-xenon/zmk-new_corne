@@ -16,6 +16,8 @@ RGB=src('dya/v21/corne_v21.h')
 RGB=RGB[RGB.index('static inline bool corne_rgb_valid'):RGB.index('unsigned corne_ht_count')]
 VALID=P[P.index('bool corne_flash_valid'):P.index('static void flash_defaults')]
 WIRE=src('dya/v21/v22/control_wire.h')
+MSG=src('dya/v21/v22/message_wire.h')
+CLIENT=src('dya/v21/v22/message_client.inc')
 WIRE_STUB=r"""
 #include <assert.h>
 #include <stdint.h>
@@ -278,6 +280,46 @@ static void bt_gatt_cancel(struct bt_conn *c,void *p){cancels++;}
 static void choose_conn(struct bt_conn *c,void *p){*(struct bt_conn**)p=c;}
 static void bt_conn_foreach(int type,void(*fn)(struct bt_conn*,void*),void *p){fn(&connected,p);}
 static void bt_conn_unref(struct bt_conn *c){}
+static struct bt_conn *bt_conn_ref(struct bt_conn *c){return c;}
+#define IS_ENABLED(x) (x)
+#define CONFIG_BT_SMP 1
+#define BT_SECURITY_L2 2
+#define BT_GATT_ITER_CONTINUE 1
+#define BT_GATT_CCC_NOTIFY 1
+#define BT_GATT_SUBSCRIBE_FLAG_VOLATILE 0
+struct bt_gatt_subscribe_params {
+ uint8_t (*notify)(struct bt_conn*,struct bt_gatt_subscribe_params*,const void*,uint16_t);
+ void (*subscribe)(struct bt_conn*,uint8_t,struct bt_gatt_subscribe_params*);
+ uint16_t value_handle,ccc_handle,value;
+ int min_security,flags[1];
+};
+static void atomic_set_bit(int *p,int bit){*p|=1<<bit;}
+static int bt_conn_get_security(struct bt_conn *c){return c->security;}
+static struct bt_gatt_subscribe_params *subscription;
+static int subscriptions,msg_writes,msg_mode;
+static uint16_t old_seq;
+static int bt_gatt_subscribe(struct bt_conn *c,struct bt_gatt_subscribe_params *p){
+ assert(p->ccc_handle==p->value_handle+1&&p->value==1&&p->min_security==2);
+ subscription=p;subscriptions++;p->subscribe(c,0,p);return 0;
+}
+static int bt_gatt_write_without_response(struct bt_conn *c,uint16_t handle,const void *data,uint16_t len,bool sign){
+ assert(handle==201&&len==20&&!sign);
+ msg_writes++;const uint8_t *p=data;struct corne_control_record r;
+ assert(!corne_msg_decode(p,&r));
+ uint16_t seq=sys_get_le16(p+18);int32_t values[4]={77,2,0,0};uint8_t answer[20];
+ if(msg_mode==1){old_seq=seq;return 0;}
+ if(msg_mode==2){
+  int32_t stale[4]={999,999,999,999};corne_msg_response(answer,old_seq,0,stale);
+  subscription->notify(c,subscription,answer,20);
+ }
+ if(p[1]!=CORNE_MSG_READ){
+  uint8_t canonical[20];memcpy(canonical,p,20);canonical[18]=canonical[19]=0;
+  corne_msg_payload_words(canonical,values);
+ }
+ if(msg_mode==4)values[0]++;
+ corne_msg_response(answer,seq,msg_mode==3?-EIO:0,values);
+ subscription->notify(c,subscription,answer,20);return 0;
+}
 """
 GATT_TEST=r"""
 int main(void){
@@ -297,30 +339,38 @@ int main(void){
  assert(control_send(&connected,p)==-EBUSY);
  late_read->func(&connected,1,late_read,NULL,0);read_mode=0;
  assert(!control_read_page(&connected,12)&&control_values[0]==77&&control_values[1]==2);
+ /* Legacy reset's read and write storage remains tested above.
+  * Ordinary pages now use the real V27 sequence-matched client. */
+ corne_msg_found(&connected,201);assert(corne_msg_known(&connected));
+ int old_reads=read_calls,old_writes=write_calls;
  int32_t result[5]={0};assert(!corne_peer_read(8,result));unsigned id=result[0];
  assert(corne_peer_result(id,result)==-EINPROGRESS);
  assert(corne_peer_read(9,result)==-EBUSY&&atomic_get(&control_job_busy));
- assert(control_job.async_read&&!control_job.write);control_step();
+ control_step();
  assert(!corne_peer_result(id,result)&&result[0]==8&&result[1]==77&&!atomic_get(&control_job_busy));
  assert(corne_peer_result(id+1,result)==-ENOENT);
- /* A valid response at 6 s must not be cancelled at the old 4 s limit. */
- read_mode=2;slept_ms=0;complete_after=6000;
- int old_cancels=cancels;
+ assert(subscriptions==1&&msg_writes==1&&read_calls==old_reads&&write_calls==old_writes);
+ /* A lost message reply does NOT retain an old ATT request or block the
+  * next ticket. A late reply with its old sequence must be ignored. */
+ msg_mode=1;slept_ms=0;
  assert(!corne_peer_read(1,result));id=result[0];control_step();
- assert(!corne_peer_result(id,result)&&result[0]==1&&result[1]==88);
- assert(slept_ms==6000&&cancels==old_cancels&&!atomic_get(&control_inflight));
- /* A truly overdue public read retains its callback ownership. */
- slept_ms=0;assert(!corne_peer_read(1,result));id=result[0];control_step();
- assert(corne_peer_result(id,result)==-ETIMEDOUT);
- assert(slept_ms==12000&&cancels==old_cancels&&atomic_get(&control_inflight));
- assert(corne_peer_read(2,result)==-EBUSY);
- assert(control_send(&connected,p)==-EBUSY);
- late_read->func(&connected,0,late_read,NULL,0);read_mode=0;
- assert(!corne_peer_read(2,result));id=result[0];control_step();
- assert(!corne_peer_result(id,result)&&result[0]==2);
- int32_t style=0xabcdef;assert(!corne_control_encode(p,CORNE_CONTROL_STYLE,3,&style,0));
+ assert(corne_peer_result(id,result)==-ETIMEDOUT&&slept_ms==5000&&!msg_waiting&&!atomic_get(&control_inflight));
+ msg_mode=2;assert(!corne_peer_read(2,result));id=result[0];control_step();
+ assert(!corne_peer_result(id,result)&&result[0]==2&&result[1]==77&&subscriptions==1);
+ msg_mode=3;assert(!corne_peer_read(51,result));id=result[0];control_step();
+ assert(corne_peer_result(id,result)==-EIO);
+ /* Normal writes use the message path and compare the actual payload. */
+ msg_mode=0;assert(!corne_control_encode(control_job.packet,CORNE_CONTROL_RGB,0,rgb,0));
+ control_job.async_read=false;control_job.write=true;control_step();
+ assert(!control_job.rc&&read_calls==old_reads&&write_calls==old_writes);
+ msg_mode=4;control_step();assert(control_job.rc==-EAGAIN);
+ msg_mode=0;corne_msg_lost(&connected);assert(!corne_msg_known(&connected));
+ subscription->notify(&connected,subscription,NULL,0);assert(!msg_sub_link);
+ corne_msg_found(&connected,201);assert(!corne_peer_read(74,result));id=result[0];control_step();
+ assert(!corne_peer_result(id,result)&&result[0]==74&&subscriptions==2);
+  int32_t style=0xabcdef;assert(!corne_control_encode(p,CORNE_CONTROL_STYLE,3,&style,0));
  assert(!control_send(&connected,p));
- puts("V25.1 transport: 6 s late response, 12 s non-destructive read deadline; descriptor/MTU checks, writes, timeout and late callback ownership");
+ puts("V27 message client: one subscription, no per-message ATT read/write, timeout release, stale reply rejection, verified writes; legacy reset ATT");
 }
 """
 SERVER_STUB=r"""
@@ -392,7 +442,7 @@ def main():
     peer=(ROOT/'dya/v21/extended/peer.c').read_text()
     central=peer[peer.index('K_MUTEX_DEFINE(control_mutex);'):peer.index('#else\nextern int corne_battery_read_percent')]
     server=peer[peer.index('static ssize_t control_descriptor('):peer.index('#define CORNE_PAGE(n)')]
-    compile_run("gatt-client",WIRE_STUB+H+RGB+VALID+WIRE+GATT_STUB+central+GATT_TEST)
+    compile_run("gatt-client",WIRE_STUB+H+RGB+VALID+WIRE+MSG+GATT_STUB+CLIENT+central+GATT_TEST)
     compile_run("gatt-server",WIRE_STUB+H+RGB+VALID+WIRE+SERVER_STUB+server+SERVER_TEST)
     assert 'bt_gatt_write(conn,&control_write_params)' in peer
     assert 'BT_GATT_PERM_READ_ENCRYPT|BT_GATT_PERM_WRITE_ENCRYPT' in peer

@@ -6,6 +6,7 @@ extern uint8_t ws2812_get_widget_brightness(void);
 extern void ws2812_set_widget_brightness(uint8_t percent);
 extern void ws2812_reset_widget_brightness(void);
 extern int corne_widget_flush_settings(void);
+extern void corne_widget_set_brightness_deferred(uint8_t percent);
 static int corne_rgb_get_with_timeout(int32_t *v,k_timeout_t timeout) {
     if (!led_strip) return -ENODEV;
     if(k_mutex_lock(&rgb_rail_mutex,timeout))return -EBUSY;
@@ -19,7 +20,7 @@ int corne_v21_rgb_try_get(int32_t *v){return corne_rgb_get_with_timeout(v,K_NO_W
 /* Set the preferences as a single transaction under the existing RGB mutex.
  * Reuse rail reconciliation and the established persistence format. The
  * widget is separate and the peer ON/OFF sync already belongs to V20. */
-int corne_v21_rgb_set(const int32_t *v) {
+static int corne_rgb_apply(const int32_t *v, bool defer_save) {
     if (!corne_rgb_valid(v)) return -EINVAL;
     if (!led_strip) return -ENODEV;
     k_mutex_lock(&rgb_rail_mutex,K_FOREVER);
@@ -39,6 +40,10 @@ int corne_v21_rgb_set(const int32_t *v) {
 #else
     (void)on_changed;
 #endif
+    if (defer_save) {
+        corne_widget_set_brightness_deferred(v[6]);
+        return 0;
+    }
     ws2812_set_widget_brightness(v[6]);
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
     rc=corne_rgb_flush_settings();
@@ -49,6 +54,7 @@ int corne_v21_rgb_set(const int32_t *v) {
     return zmk_rgb_underglow_save_state();
 #endif
 }
+int corne_v21_rgb_set(const int32_t *v) { return corne_rgb_apply(v, false); }
 int corne_v21_rgb_reset(void) {
     int32_t v[]={IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_ON_START),CONFIG_ZMK_RGB_UNDERGLOW_EFF_START,
         CONFIG_ZMK_RGB_UNDERGLOW_HUE_START,CONFIG_ZMK_RGB_UNDERGLOW_SAT_START,
@@ -95,6 +101,24 @@ int corne_rgb_remote(const int32_t *v){
         key=k_spin_lock(&rgb_remote_lock);rgb_remote_error=rc;atomic_clear(&rgb_remote_running);k_spin_unlock(&rgb_remote_lock,key);
     }
     return rc<0?rc:0;
+}
+/* Called from the V27 message worker, never BT RX or system workqueue. */
+int corne_rgb_message_apply(const int32_t *v);
+int corne_rgb_message_apply(const int32_t *v){
+    if(!corne_rgb_valid(v))return -EINVAL;
+    if(!atomic_cas(&rgb_remote_running,0,1))return -EBUSY;
+    k_spinlock_key_t key=k_spin_lock(&rgb_remote_lock);
+    rgb_remote_error=-EINPROGRESS;k_spin_unlock(&rgb_remote_lock,key);
+    int rc=corne_rgb_apply(v,true);
+    if(!rc)rc=corne_rgb_flush_settings();
+    if(!rc)rc=corne_widget_flush_settings();
+    int32_t actual[CORNE_V21_RGB_VALUES];
+    if(!rc)rc=corne_v21_rgb_get(actual);
+    if(!rc&&memcmp(actual,v,sizeof(actual)))rc=-EAGAIN;
+    key=k_spin_lock(&rgb_remote_lock);
+    rgb_remote_error=rc;rgb_remote_generation++;
+    atomic_clear(&rgb_remote_running);k_spin_unlock(&rgb_remote_lock,key);
+    return rc;
 }
 void corne_rgb_remote_status(int32_t *v){
     k_spinlock_key_t key=k_spin_lock(&rgb_remote_lock);

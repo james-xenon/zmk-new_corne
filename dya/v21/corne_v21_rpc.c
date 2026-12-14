@@ -314,7 +314,7 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
     case 6: r->status=corne_v21_rgb_get(r->values);
         if (!r->status) r->values_count=CORNE_V21_RGB_VALUES;
         break;
-    case 7: // 0 left, 1 both, 2 right only; right persistence is asynchronous.
+    case 7: // 0 left, 1 both, 2 right only; V27 confirms right persistence.
         if (q.index>2 || q.values_count!=CORNE_V21_RGB_VALUES || !corne_rgb_valid(q.values)) {
             r->status=-EINVAL; break;
         }
@@ -447,8 +447,8 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
     case 38: // Resume the same pending recovery ID, never start a second one.
         r->status=corne_recovery_resume();break;
     case 39: // Additional operation revision and persistence schema.
-        r->values_count=5;r->values[0]=CORNE_SERVICE_SCHEMA;r->values[1]=CORNE_V22_REVISION;
-        r->values[2]=CORNE_QUEUE_MIN;r->values[3]=CORNE_QUEUE_MAX;r->values[4]=CORNE_LATENCY_MAX;break;
+        r->values_count=6;r->values[0]=CORNE_SERVICE_SCHEMA;r->values[1]=CORNE_V22_REVISION;
+        r->values[2]=CORNE_QUEUE_MIN;r->values[3]=CORNE_QUEUE_MAX;r->values[4]=CORNE_LATENCY_MAX;r->values[5]=8;break;
     case 40: // On-demand central resources; no permanent monitor.
         if(q.offset>1||q.index>4){r->status=-EINVAL;break;}
         r->values_count=4;

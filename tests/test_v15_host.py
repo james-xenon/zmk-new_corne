@@ -26,15 +26,17 @@ struct zmk_led_hsb {uint16_t h;uint8_t s,b;};
 ''' + between(s,'struct rgb_underglow_state {','static const struct device *led_strip;') + r'''
 static struct rgb_underglow_state state,saved_rgb_preference,disk;
 static int rgb_rail_mutex,locks,writes,fail_save,cancels,short_read;
+#define K_MUTEX_DEFINE(n) static int n
+static int *held_save_lock;
 struct k_work {int unused;};struct k_work_delayable {int unused;};
 typedef int (*settings_read_cb)(void *,void *,size_t);
-static void k_mutex_lock(int *m,int t){assert(!locks);locks++;}
-static void k_mutex_unlock(int *m){assert(locks==1);locks--;}
+static void k_mutex_lock(int *m,int t){(void)t;assert(!*m);*m=1;locks++;if(m!=&rgb_rail_mutex)held_save_lock=m;}
+static void k_mutex_unlock(int *m){assert(*m&&locks>0);*m=0;locks--;if(m==held_save_lock)held_save_lock=NULL;}
 static int k_work_cancel_delayable(struct k_work_delayable *w){cancels++;return 0;}
 static int rgb_reconcile_locked(void){assert(locks==1);return 0;}
 static int settings_name_steq(const char *a,const char *b,const char **next){*next=NULL;return strcmp(a,b)==0;}
 static int settings_save_one(const char *key,const void *p,size_t n){
- assert(locks==1&&strcmp(key,"rgb/underglow/state")==0&&n==sizeof(disk));
+ assert(locks==1&&held_save_lock&&*held_save_lock&&!rgb_rail_mutex&&strcmp(key,"rgb/underglow/state")==0&&n==sizeof(disk));
  writes++;if(fail_save)return -EIO;memcpy(&disk,p,n);return 0;
 }
 static int read_disk(void *arg,void *out,size_t n){memcpy(out,&disk,n);return short_read?(int)n-1:(int)n;}
@@ -86,6 +88,10 @@ def brightness_test():
 #define SETTINGS_STATIC_HANDLER_DEFINE(...)
 struct k_work {int unused;};
 #define K_WORK_DELAYABLE_DEFINE(n,h) static int n
+#define K_MUTEX_DEFINE(n) static int n
+#define K_FOREVER 0
+static void k_mutex_lock(int *m,int t){(void)t;assert(!*m);*m=1;}
+static void k_mutex_unlock(int *m){assert(*m);*m=0;}
 static int widget_brightness_percent=50;static uint8_t saved_widget_brightness=50,disk=50;
 static int writes,cancels,schedules,fail_save,transition,irq_depth,redraws,short_read;
 static int atomic_get(int *a){return *a;}
@@ -120,6 +126,10 @@ int main(void){
  assert(ws2812_widget_settings_set("brightness",4,read_disk,NULL)==-EINVAL);
  short_read=0;disk=0;assert(ws2812_widget_settings_set("brightness",1,read_disk,NULL)==0&&ws2812_get_widget_brightness()==10);
  assert(corne_widget_flush_settings()==0&&disk==10);
+ int previous_schedules=schedules;int previous_writes=writes;
+ corne_widget_set_brightness_deferred(70);
+ assert(ws2812_get_widget_brightness()==70&&schedules==previous_schedules&&writes==previous_writes);
+ assert(corne_widget_flush_settings()==0&&disk==70&&writes==previous_writes+1);
  return 0;
 }
 ''','V15 brightness: unchanged writes skipped, sleep gate, retry, byte-compatible reload')

@@ -514,15 +514,18 @@ static uint8_t clamp_widget_brightness(uint8_t percent) {
 #if IS_ENABLED(CONFIG_SETTINGS)
 /* CORNE_WIDGET_PERSIST_V15: brightness is a one-byte setting on disk,
  * independent of the atomic RAM representation. No writes when unchanged. */
+K_MUTEX_DEFINE(widget_settings_mutex);
 static int save_widget_brightness(void) {
+    k_mutex_lock(&widget_settings_mutex, K_FOREVER);
     uint8_t value = (uint8_t)atomic_get(&widget_brightness_percent);
-    if (value == saved_widget_brightness) {
-        return 0;
+    int rc = 0;
+    if (value != saved_widget_brightness) {
+        rc = settings_save_one("ws2812_widget/brightness", &value, sizeof(value));
+        if (rc == 0) {
+            saved_widget_brightness = value;
+        }
     }
-    int rc = settings_save_one("ws2812_widget/brightness", &value, sizeof(value));
-    if (rc == 0) {
-        saved_widget_brightness = value;
-    }
+    k_mutex_unlock(&widget_settings_mutex);
     return rc;
 }
 
@@ -554,7 +557,7 @@ static void schedule_widget_brightness_save(void) {
 #endif
 }
 
-void ws2812_set_widget_brightness(uint8_t percent) {
+static void set_widget_brightness(uint8_t percent, bool schedule_save) {
 	uint8_t new_value = clamp_widget_brightness(percent);
 
     /* Atomic with the sleep transition on this single-core SoC. A setter
@@ -573,8 +576,16 @@ void ws2812_set_widget_brightness(uint8_t percent) {
 	 * static redraw already use the new brightness. */
 	ws2812_request_static_sync(false);
 
-	schedule_widget_brightness_save();
+	if (schedule_save) schedule_widget_brightness_save();
 	LOG_INF("WS2812 widget brightness: %u%%", new_value);
+}
+
+void ws2812_set_widget_brightness(uint8_t percent) {
+    set_widget_brightness(percent, true);
+}
+void corne_widget_set_brightness_deferred(uint8_t percent);
+void corne_widget_set_brightness_deferred(uint8_t percent) {
+    set_widget_brightness(percent, false);
 }
 
 void ws2812_change_widget_brightness(int8_t direction) {

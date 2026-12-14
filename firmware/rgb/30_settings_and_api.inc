@@ -44,24 +44,30 @@ static bool rgb_preferences_equal(const struct rgb_underglow_state *a,
 /* Called in thread context, before PM suspends flash. Both the debounced
  * worker and the sleep worker run on the system queue. The RGB mutex
  * serializes the settings snapshot against concurrent RGB mutations. */
-static int rgb_save_preferences_locked(void) {
-    if (rgb_preferences_equal(&state, &saved_rgb_preference)) {
-        return 0;
-    }
+/* Serialize flash saves, but release the renderer mutex before NVS.
+ * A later change is saved by its own scheduled/explicit flush. */
+K_MUTEX_DEFINE(rgb_settings_mutex);
+static int rgb_save_preferences(void) {
+    k_mutex_lock(&rgb_settings_mutex, K_FOREVER);
+    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
     struct rgb_underglow_state snapshot = state;
-    snapshot.animation_step = 0; /* Runtime phase is not a user preference. */
-    int rc = settings_save_one("rgb/underglow/state", &snapshot, sizeof(snapshot));
-    if (rc == 0) {
-        saved_rgb_preference = snapshot;
+    bool changed = !rgb_preferences_equal(&snapshot, &saved_rgb_preference);
+    k_mutex_unlock(&rgb_rail_mutex);
+    int rc = 0;
+    if (changed) {
+        snapshot.animation_step = 0;
+        rc = settings_save_one("rgb/underglow/state", &snapshot, sizeof(snapshot));
+        if (rc == 0) {
+            saved_rgb_preference = snapshot;
+        }
     }
+    k_mutex_unlock(&rgb_settings_mutex);
     return rc;
 }
 
 static void zmk_rgb_underglow_save_state_work(struct k_work *_work) {
     ARG_UNUSED(_work);
-    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
-    int rc = rgb_save_preferences_locked();
-    k_mutex_unlock(&rgb_rail_mutex);
+    int rc = rgb_save_preferences();
     if (rc != 0) {
         LOG_WRN("RGB preference save failed: %d", rc);
     }
@@ -74,10 +80,7 @@ int corne_rgb_flush_settings(void);
 int corne_rgb_flush_settings(void) {
 #if IS_ENABLED(CONFIG_SETTINGS)
     (void)k_work_cancel_delayable(&underglow_save_work);
-    k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
-    int rc = rgb_save_preferences_locked();
-    k_mutex_unlock(&rgb_rail_mutex);
-    return rc;
+    return rgb_save_preferences();
 #else
     return 0;
 #endif

@@ -148,4 +148,19 @@ int corne_flash_remote_record(unsigned index,const int32_t *v,bool reset){
     }
     return rc<0?rc:0;
 }
+/* Message commands are complete and serialized; publish the diagnostic
+ * result after persistence, not merely after queue acceptance. */
+int corne_flash_message_apply(unsigned i,const int32_t *v,bool reset);
+int corne_flash_message_apply(unsigned i,const int32_t *v,bool reset){
+    if(i>=CORNE_FLASH_PROFILES||(!reset&&(!v||!corne_flash_valid(i,v))))return -ERANGE;
+    if(corne_activity_sleep_transition()||corne_recovery_pending())return -EBUSY;
+    k_spinlock_key_t key=k_spin_lock(&flash_result_lock);
+    if(flash_busy){k_spin_unlock(&flash_result_lock,key);return -EBUSY;}
+    flash_busy=true;flash_result[i]=-EINPROGRESS;k_spin_unlock(&flash_result_lock,key);
+    int rc=reset?corne_flash_reset(i):corne_flash_set(i,v);
+    key=k_spin_lock(&flash_result_lock);
+    flash_result[i]=rc;flash_busy=false;k_spin_unlock(&flash_result_lock,key);
+    return rc;
+}
+
 #endif

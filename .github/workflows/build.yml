@@ -1,4 +1,4 @@
-name: Build Corne V25.1
+name: Build Corne V27
 
 on:
   workflow_dispatch:
@@ -21,7 +21,7 @@ jobs:
         run: |
           set -eu
           python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2'
-          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py tests/test_v18_host.py tests/test_v18_5_host.py tests/test_v20_host.py tests/test_v21_host.py tests/test_v21_3_host.py tests/test_v21_4_host.py tests/test_v21_5_host.py tests/test_v22_host.py tests/test_v22_settings_host.py tests/test_v22_flash_package.py tests/test_v23_host.py tests/test_v23_direct_host.py tests/test_v24_host.py tests/test_v25_host.py; do
+          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py tests/test_v18_host.py tests/test_v18_5_host.py tests/test_v20_host.py tests/test_v21_host.py tests/test_v21_3_host.py tests/test_v21_4_host.py tests/test_v21_5_host.py tests/test_v22_host.py tests/test_v22_settings_host.py tests/test_v22_flash_package.py tests/test_v23_host.py tests/test_v23_direct_host.py tests/test_v24_host.py tests/test_v25_host.py tests/test_v27_host.py; do
             python3 "$test"
           done
 
