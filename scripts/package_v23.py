@@ -52,7 +52,7 @@ def validate(uf2, binary):
     return APP_START + count * PAYLOAD
 
 
-PROFILES = {"stock_display", "reset"}
+PROFILES = {"stock_display", "direct_display", "reset"}
 BASELINE = {"eyelash_corne_studio_left": 606964,
             "eyelash_corne_right": 309744,
             "settings_reset_left": 46188,
@@ -72,19 +72,41 @@ def profile_check(config, target, profile):
     if target.startswith("settings_reset"):
         require(profile=="reset" and enabled("ZMK_SETTINGS_RESET_ON_START") and not enabled("ZMK_BLE"),
                 "wrong stock reset configuration")
-        require(not any(enabled(x) for x in display[:4]), "display in reset firmware")
+        require(not any(enabled(x) for x in display[:4]+("CORNE_DIRECT_DISPLAY","LS0XX")),
+                "display in reset firmware")
     else:
-        require(profile=="stock_display" and not enabled("ZMK_SETTINGS_RESET_ON_START"),
+        require(profile in ("stock_display","direct_display") and not enabled("ZMK_SETTINGS_RESET_ON_START"),
                 "normal application must not reset settings at boot")
-        require(all(enabled(x) for x in display), "stock nice_view/LVGL missing")
+        if profile=="stock_display":
+            require(all(enabled(x) for x in display) and not enabled("CORNE_DIRECT_DISPLAY"),
+                    "stock nice_view/LVGL missing")
+        else:
+            require(all(enabled(x) for x in ("SHIELD_NICE_VIEW","ZMK_DISPLAY","DISPLAY","LS0XX","CORNE_DIRECT_DISPLAY")),
+                    "direct renderer or physical nice_view driver missing")
+            require(not any(enabled(x) for x in display[3:]), "stock LVGL widget still enabled")
+            require(not any(re.match(r"CONFIG_LV_FONT_.*=y$",x) for x in cfg),
+                    "LVGL font enabled")
+            require(enabled("ZMK_WPM")==target.endswith("_left"), "original WPM role policy changed")
         require(not enabled("ZMK_DISPLAY_BLANK_ON_IDLE"), "stock display idle policy changed")
         require(not enabled("ZMK_BACKLIGHT"), "separate PWM backlight unexpectedly enabled")
+
+def linked_display_check(z, profile):
+    if profile!="direct_display":return
+    maps=[z/n for n in ("zmk.map","zephyr_final.map","zephyr.map")]
+    path=next((p for p in maps if p.is_file() and p.stat().st_size),None)
+    require(path is not None,"direct display final linker map missing")
+    m=path.read_text()
+    require(all(x in m for x in ("corne_direct.c.obj","corne_direct_render.c.obj","ls0xx.c.obj","zmk_display_init")),
+            "direct display not linked")
+    require(not re.search(r"(?m)^LOAD .*[/]lvgl[/]",m) and "lv_font_montserrat" not in m and "lv_font_unscii" not in m,
+            "LVGL library or original font is still linked")
 
 def inspect(build, target, profile, commit):
     require(re.fullmatch(r"[0-9a-fA-F]{40}",commit) is not None,"invalid commit")
     z=build/"zephyr"
     cfg=(z/".config").read_text()
     profile_check(cfg,target,profile)
+    linked_display_check(z,profile)
     uf2=(z/"zmk.uf2").read_bytes()
     binary=(z/"zmk.bin").read_bytes()
     end=validate(uf2,binary)

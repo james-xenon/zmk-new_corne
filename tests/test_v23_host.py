@@ -145,10 +145,11 @@ int main(void){{return 0;}}
         self.assertEqual(wf["name"],"Build Corne V23")
         steps=wf["jobs"]["build"]["steps"]
         names=[x["name"] for x in steps]
-        self.assertIn("Verify old stock nice_view and LVGL",names)
-        guard=next(x["run"] for x in steps if x["name"]=="Verify old stock nice_view and LVGL")
+        self.assertIn("Verify original nice_view hardware and direct renderer",names)
+        guard=next(x["run"] for x in steps if x["name"]=="Verify original nice_view hardware and direct renderer")
         self.assertIn("8a6a2d1d29d17d1e4bdc94c243c146a39d635fdd",guard)
-        self.assertIn("app/boards/shields/nice_view app/src/display",guard)
+        self.assertIn("app/boards/shields/nice_view/nice_view.overlay",guard)
+        self.assertIn("drivers/display/ls0xx.c",guard)
         self.assertIn("Record V23 real memory usage",names)
         self.assertIn("Archive V23 memory evidence",names)
         self.assertIn("Package verified legacy-compatible UF2",names)

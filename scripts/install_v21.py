@@ -270,6 +270,8 @@ static int hold_tap_parameter_metadata''')
     cm=extend_final_plan(base,role,edits,cm)
     from install_v22 import extend_v22_plan
     cm=extend_v22_plan(base,role,edits,cm)
+    from install_direct_display import extend_direct_plan
+    cm=extend_direct_plan(base,role,edits,cm)
     put(cmake,cm)
     return edits,info
 

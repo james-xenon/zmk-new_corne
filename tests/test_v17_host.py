@@ -148,7 +148,7 @@ def test_matrix():
     assert 'status = "disabled"' in dtsi.split("&pwm0 {", 1)[1].split("};", 1)[0]
     verify = next(s["run"] for s in workflow["jobs"]["build"]["steps"]
                   if s["name"] == "Verify Corne power sources and split role")
-    assert "for symbol in SHIELD_NICE_VIEW ZMK_DISPLAY DISPLAY LVGL;" in verify
+    assert "for symbol in SHIELD_NICE_VIEW ZMK_DISPLAY DISPLAY LS0XX CORNE_DIRECT_DISPLAY;" in verify
     assert "for symbol in ZMK_BACKLIGHT LED_PWM;" in verify
     for s in workflow["jobs"]["build"]["steps"]:
         if s["name"] in ("Install DYA runtime features and verify integrated sources",

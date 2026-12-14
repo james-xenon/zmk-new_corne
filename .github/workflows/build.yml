@@ -21,7 +21,7 @@ jobs:
         run: |
           set -eu
           python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2'
-          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py tests/test_v18_host.py tests/test_v18_5_host.py tests/test_v20_host.py tests/test_v21_host.py tests/test_v21_3_host.py tests/test_v21_4_host.py tests/test_v21_5_host.py tests/test_v22_host.py tests/test_v22_settings_host.py tests/test_v22_flash_package.py tests/test_v23_host.py; do
+          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py tests/test_v18_host.py tests/test_v18_5_host.py tests/test_v20_host.py tests/test_v21_host.py tests/test_v21_3_host.py tests/test_v21_4_host.py tests/test_v21_5_host.py tests/test_v22_host.py tests/test_v22_settings_host.py tests/test_v22_flash_package.py tests/test_v23_host.py tests/test_v23_direct_host.py; do
             python3 "$test"
           done
 
@@ -208,7 +208,7 @@ jobs:
           esac
           python3 "${GITHUB_WORKSPACE}/scripts/install_v21.py" --base "$BASE_DIR" --audit "$AUDIT_DIR" --role "$role"
 
-      - name: Verify old stock nice_view and LVGL
+      - name: Verify original nice_view hardware and direct renderer
         if: ${{ contains(matrix.shield, 'eyelash_corne') }}
         shell: sh -e {0}
         env:
@@ -220,9 +220,13 @@ jobs:
           test "$(git -c safe.directory="$lvgl" -C "$lvgl" rev-parse HEAD)" = 8a6a2d1d29d17d1e4bdc94c243c146a39d635fdd
           git -c safe.directory="$lvgl" -C "$lvgl" diff --exit-code HEAD --
           test -z "$(git -c safe.directory="$lvgl" -C "$lvgl" ls-files --others --exclude-standard)"
-          git -c safe.directory="$zmk" -C "$zmk" diff --exit-code HEAD -- app/boards/shields/nice_view app/src/display
-          test -z "$(git -c safe.directory="$zmk" -C "$zmk" ls-files --others --exclude-standard -- app/boards/shields/nice_view app/src/display)"
-          echo "Stock nice_view and exact LVGL revision preserved."
+          # Only the status UI selection and renderer are allowed to change.
+          git -c safe.directory="$zmk" -C "$zmk" diff --exit-code HEAD -- app/boards/shields/nice_view/nice_view.overlay app/boards/shields/nice_view/nice_view.conf app/boards/shields/nice_view/widgets
+          zephyr="$BASE_DIR/zephyr"
+          git -c safe.directory="$zephyr" -C "$zephyr" diff --exit-code HEAD -- drivers/display/ls0xx.c drivers/display/Kconfig.ls0xx
+          test -f "$zmk/app/src/display/corne_direct.c"
+          test -f "$zmk/app/src/display/corne_direct_render.c"
+          echo "Original SPI shield and Sharp driver preserved; direct UI installed."
 
       - name: West Zephyr export
         working-directory: ${{ env.base_dir }}
@@ -251,7 +255,7 @@ jobs:
           set -eu
           case "$ARTIFACT_NAME" in
             settings_reset_left|settings_reset_right) profile=reset ;;
-            eyelash_corne_studio_left|eyelash_corne_right) profile=stock_display ;;
+            eyelash_corne_studio_left|eyelash_corne_right) profile=direct_display ;;
             *) exit 1 ;;
           esac
           mkdir -p "$BUILD_DIR-v23-audit"
@@ -334,13 +338,20 @@ jobs:
             echo "ERROR: retired sequential battery indication still present." >&2
             exit 1
           fi
-          # The old 6dfc5a0 build used the stock nice_view shield.
-          for symbol in SHIELD_NICE_VIEW ZMK_DISPLAY DISPLAY LVGL; do
+          # Original physical display stays enabled; the LVGL UI is replaced.
+          for symbol in SHIELD_NICE_VIEW ZMK_DISPLAY DISPLAY LS0XX CORNE_DIRECT_DISPLAY; do
             grep -Fqx "CONFIG_${symbol}=y" "$config_file"
           done
-          for symbol in NICE_VIEW_WIDGET_STATUS ZMK_DISPLAY_STATUS_SCREEN_CUSTOM LV_USE_CANVAS LV_USE_IMG LV_COLOR_DEPTH_1; do
-            grep -Fqx "CONFIG_${symbol}=y" "$config_file"
+          for symbol in LVGL NICE_VIEW_WIDGET_STATUS ZMK_DISPLAY_STATUS_SCREEN_CUSTOM LV_USE_CANVAS LV_USE_IMG; do
+            if grep -Fqx "CONFIG_${symbol}=y" "$config_file"; then
+              echo "ERROR: old LVGL widget ${symbol} is enabled." >&2
+              exit 1
+            fi
           done
+          if grep -Eq '^CONFIG_LV_FONT_.*=y$' "$config_file"; then
+            echo "ERROR: LVGL font is enabled." >&2
+            exit 1
+          fi
           if grep -Fqx 'CONFIG_ZMK_DISPLAY_BLANK_ON_IDLE=y' "$config_file"; then
             echo "ERROR: stock nice!view display blanking policy changed." >&2
             exit 1
@@ -552,7 +563,7 @@ jobs:
               cp "$BASE_DIR/zephyr/$rel" "$audit/zephyr/$rel"
             fi
           done
-          for rel in app/src/behavior.c app/src/ble.c app/src/keymap.c app/include/zmk/keymap.h app/src/studio app/include/zmk/studio app/include/zmk/endpoints.h app/src/endpoints.c app/src/activity.c app/src/corne_v18_activity.inc app/include/zmk/corne_v18_limits.h app/src/rgb_underglow.c app/src/battery.c app/src/ext_power_generic.c app/src/corne_v21.h app/src/corne_v21_rgb.inc app/src/corne_v21_watchdog.c app/src/corne_v21_monitor_policy.h app/src/corne_v21_diagnostics.c app/src/corne_v21_radio.c app/src/corne_static_api.h app/src/corne_static_records.c app/src/corne_static_combo.inc app/src/corne_extended_api.h app/src/corne_peer.c app/src/corne_raw_matrix.c app/src/corne_stack.c app/src/corne_final_api.h app/src/corne_final_policy.h app/src/corne_final_queues.c app/src/corne_final_link.c app/src/corne_final_recovery.c app/src/corne_v22.h app/src/corne_resources.c app/src/behaviors/corne_runtime_ht.inc app/src/behaviors/corne_v22.h app/src/physical_layouts.c app/src/split/bluetooth/service.c app/src/main.c app/src/combo.c app/module/drivers/kscan/kscan_gpio_matrix.c app/src/behaviors/behavior_macro.c app/src/behaviors/corne_static_macro.inc app/src/behaviors/behavior_tap_dance.c app/src/behaviors/corne_static_dance.inc app/src/behaviors/behavior_input_two_axis.c app/src/behaviors/corne_pointer.inc app/src/behaviors/behavior_hold_tap.c app/src/behaviors/corne_v21_hold_tap.inc app/src/behaviors/corne_v21_identity.h app/src/behaviors/behavior_rgb_underglow.c app/src/split/bluetooth/central.c app/src/split/bluetooth/corne_v21_right_battery.inc app/CMakeLists.txt; do
+          for rel in app/src/behavior.c app/src/ble.c app/src/keymap.c app/include/zmk/keymap.h app/src/studio app/include/zmk/studio app/include/zmk/endpoints.h app/src/endpoints.c app/src/activity.c app/src/corne_v18_activity.inc app/include/zmk/corne_v18_limits.h app/src/rgb_underglow.c app/src/battery.c app/src/ext_power_generic.c app/src/corne_v21.h app/src/corne_v21_rgb.inc app/src/corne_v21_watchdog.c app/src/corne_v21_monitor_policy.h app/src/corne_v21_diagnostics.c app/src/corne_v21_radio.c app/src/corne_static_api.h app/src/corne_static_records.c app/src/corne_static_combo.inc app/src/corne_extended_api.h app/src/corne_peer.c app/src/corne_raw_matrix.c app/src/corne_stack.c app/src/corne_final_api.h app/src/corne_final_policy.h app/src/corne_final_queues.c app/src/corne_final_link.c app/src/corne_final_recovery.c app/src/corne_v22.h app/src/corne_resources.c app/src/behaviors/corne_runtime_ht.inc app/src/behaviors/corne_v22.h app/src/physical_layouts.c app/src/split/bluetooth/service.c app/src/main.c app/src/display app/boards/shields/nice_view/Kconfig.defconfig app/src/combo.c app/module/drivers/kscan/kscan_gpio_matrix.c app/src/behaviors/behavior_macro.c app/src/behaviors/corne_static_macro.inc app/src/behaviors/behavior_tap_dance.c app/src/behaviors/corne_static_dance.inc app/src/behaviors/behavior_input_two_axis.c app/src/behaviors/corne_pointer.inc app/src/behaviors/behavior_hold_tap.c app/src/behaviors/corne_v21_hold_tap.inc app/src/behaviors/corne_v21_identity.h app/src/behaviors/behavior_rgb_underglow.c app/src/split/bluetooth/central.c app/src/split/bluetooth/corne_v21_right_battery.inc app/CMakeLists.txt; do
             if [ -e "$BASE_DIR/zmk/$rel" ]; then
               mkdir -p "$audit/zmk/$(dirname "$rel")"
               cp -R "$BASE_DIR/zmk/$rel" "$audit/zmk/$rel"
