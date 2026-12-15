@@ -54,7 +54,7 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 /* Eyelash Corne wiring used by this configuration:
  * 21 physical LEDs = 3 rows x 7 logical column positions.
  * Pixel indices 0/7/14 are logical column 0, 1/8/15 are column 1, etc.
- * The original effects 0..3 intentionally do NOT use this mapping.
+ * V31 normalizes every RGB effect to these seven logical columns.
  */
 #define EYELASH_LOGICAL_COLUMNS 7
 

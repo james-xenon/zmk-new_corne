@@ -38,8 +38,9 @@ static bool persistent_slot_active(""")
     s=once(s,'.param1 = state ? 1 : 0,','.param1 = corne_layer_flash_param(route,state),')
     s=once(s,'#include "corne_layer_glow.inc"','#include "corne_layer_glow.inc"\n#include "corne_event_flash.inc"')
     s=once(s,'static int key_activity_listener_cb(const zmk_event_t *eh) {\n\tconst struct zmk_position_state_changed *ev = as_zmk_position_state_changed(eh);',
-           'static int key_activity_listener_cb(const zmk_event_t *eh) {\n\tconst struct zmk_position_state_changed *ev = as_zmk_position_state_changed(eh);\n#if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)\n    if(ev&&ev->position<46u)corne_event_flash(ev->state?1u:2u,ev->position);\n#endif')
-    return s
+           'static int key_activity_listener_cb(const zmk_event_t *eh) {\n\tconst struct zmk_position_state_changed *ev = as_zmk_position_state_changed(eh);\n#if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)\n    if(ev&&ev->position<48u)corne_event_flash(ev->state?1u:2u,ev->position);\n#endif')
+    from install_v31_lighting import patch_caps_widget
+    return patch_caps_widget(s)
 def patch_behavior(s):
     s=once(s,'#include <zmk_ws2812_widget/widget.h>',
            '#include <zmk_ws2812_widget/widget.h>\n'
@@ -65,7 +66,8 @@ static const struct behavior_parameter_metadata flash_metadata={.sets_len=1,.set
 #endif
 static const struct behavior_driver_api behavior_ws2812_lsync_driver_api = {""")
     s=once(s,'.get_parameter_metadata = zmk_behavior_get_empty_param_metadata,','.parameter_metadata = &flash_metadata,')
-    return s
+    from install_v31_lighting import patch_caps_behavior
+    return patch_caps_behavior(s)
 def extend_layer_flash_plan(base,role,edits):
     module=base/'zmk-ws2812-driver/src'
     widget=module/'widget.c'
@@ -83,3 +85,7 @@ def extend_layer_flash_plan(base,role,edits):
         target=module/('corne_'+name)
         if target.exists() or target in edits:raise RuntimeError('V30 existing file: '+str(target))
         put(target,(ROOT/'dya/v30'/name).read_bytes())
+    for name in ('caps_columns.h','caps_columns.inc'):
+        target=module/('corne_'+name)
+        if target.exists() or target in edits:raise RuntimeError('V31 existing file: '+str(target))
+        put(target,(ROOT/'dya/v31'/name).read_bytes())

@@ -125,6 +125,10 @@ static void zmk_rgb_underglow_tick(struct k_work *work) {
         break;
     }
 
+    /* All effects write the seven representative colors. Copy the same
+     * target to the other two addresses in each column before smoothing. */
+    for (int i=EYELASH_LOGICAL_COLUMNS;i<STRIP_NUM_PIXELS;i++)
+        pixels[i]=pixels[eyelash_logical_column(i)];
     int err = eyelash_flush_smoothed_frame();
     if (err < 0) {
         LOG_ERR("Failed to update the RGB strip (%d)", err);

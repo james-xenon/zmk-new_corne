@@ -54,7 +54,7 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 /* Eyelash Corne wiring used by this configuration:
  * 21 physical LEDs = 3 rows x 7 logical column positions.
  * Pixel indices 0/7/14 are logical column 0, 1/8/15 are column 1, etc.
- * The original effects 0..3 intentionally do NOT use this mapping.
+ * V31 normalizes every RGB effect to these seven logical columns.
  */
 #define EYELASH_LOGICAL_COLUMNS 7
 
@@ -520,14 +520,14 @@ static uint8_t eyelash_interpolated_random_level(uint32_t seed, uint16_t step,
 
 /* 0: Solid user color. */
 static void zmk_rgb_underglow_effect_solid(void) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         pixels[i] = hsb_to_rgb(hsb_scale_min_max(state.color));
     }
 }
 
 /* 1: Whole-strip breathing. */
 static void zmk_rgb_underglow_effect_breathe(void) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         struct zmk_led_hsb hsb = state.color;
         hsb.b = (uint8_t)(((uint16_t)state.color.b * abs(state.animation_step - 1200)) / 1200U);
         pixels[i] = hsb_to_rgb(hsb_scale_zero_max(hsb));
@@ -542,7 +542,7 @@ static void zmk_rgb_underglow_effect_breathe(void) {
 
 /* 2: Whole-strip hue spectrum. */
 static void zmk_rgb_underglow_effect_spectrum(void) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         struct zmk_led_hsb hsb = state.color;
         hsb.h = state.animation_step;
         pixels[i] = hsb_to_rgb(hsb_scale_min_max(hsb));
@@ -551,11 +551,11 @@ static void zmk_rgb_underglow_effect_spectrum(void) {
     state.animation_step = (state.animation_step + state.animation_speed) % HUE_MAX;
 }
 
-/* 3: Per-pixel rainbow swirl along the physical LED chain. */
+/* 3: Rainbow swirl across seven columns. */
 static void zmk_rgb_underglow_effect_swirl(void) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         struct zmk_led_hsb hsb = state.color;
-        hsb.h = (HUE_MAX / STRIP_NUM_PIXELS * i + state.animation_step) % HUE_MAX;
+        hsb.h = (HUE_MAX / EYELASH_LOGICAL_COLUMNS * i + state.animation_step) % HUE_MAX;
         pixels[i] = hsb_to_rgb(hsb_scale_min_max(hsb));
     }
 
@@ -564,7 +564,7 @@ static void zmk_rgb_underglow_effect_swirl(void) {
 
 /* 4: Static seven-column rainbow. HUI/HUD rotates the palette. */
 static void zmk_rgb_underglow_effect_column_rainbow(void) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
         const int hue = state.color.h + (HUE_MAX * col) / EYELASH_LOGICAL_COLUMNS;
         pixels[i] = eyelash_effect_rgb(hue, state.color.s, 100);
@@ -573,7 +573,7 @@ static void zmk_rgb_underglow_effect_column_rainbow(void) {
 
 /* 5: Moving rainbow wave across seven logical columns. */
 static void zmk_rgb_underglow_effect_rainbow_wave(void) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
         const int hue = state.color.h + (HUE_MAX * col) / EYELASH_LOGICAL_COLUMNS +
                         state.animation_step;
@@ -592,7 +592,7 @@ static void zmk_rgb_underglow_effect_scanner(void) {
     uint16_t phase = state.animation_step % path;
     uint16_t head = (phase <= edge) ? phase : (path - phase);
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint16_t col_pos = eyelash_logical_column(i) * sub;
         const uint16_t distance = (head > col_pos) ? (head - col_pos) : (col_pos - head);
         const uint8_t pct = eyelash_peak_percent(distance, sub * 3U, 3U);
@@ -611,7 +611,7 @@ static void zmk_rgb_underglow_effect_center_out(void) {
     const uint16_t cycle = max_radius + sub * 2U;
     const uint16_t ring = state.animation_step % cycle;
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint16_t distance =
             (uint16_t)abs((int)eyelash_logical_column(i) - (int)center) * sub;
         const uint16_t delta = (distance > ring) ? (distance - ring) : (ring - distance);
@@ -630,7 +630,7 @@ static void zmk_rgb_underglow_effect_meteor(void) {
     const uint16_t head = state.animation_step % period;
     const uint16_t tail = sub * 4U;
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint16_t pos = eyelash_logical_column(i) * sub;
         const uint16_t behind = (head + period - pos) % period;
         uint8_t pct = 2U;
@@ -648,7 +648,7 @@ static void zmk_rgb_underglow_effect_meteor(void) {
 
 /* 9: Soft user-color brightness wave across columns. */
 static void zmk_rgb_underglow_effect_pulse_wave(void) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
         const uint16_t phase =
             (state.animation_step + (200U * col) / EYELASH_LOGICAL_COLUMNS) % 200U;
@@ -664,7 +664,7 @@ static void zmk_rgb_underglow_effect_pulse_wave(void) {
 static void zmk_rgb_underglow_effect_alternating(void) {
     const uint8_t mix = eyelash_triangle_percent(state.animation_step, 200U);
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
         const bool odd = (col & 1U) != 0;
         const int offset = odd ? (180 - (180 * mix) / 100) : ((180 * mix) / 100);
@@ -676,7 +676,7 @@ static void zmk_rgb_underglow_effect_alternating(void) {
 
 /* 11: Compact moving hue gradient. */
 static void zmk_rgb_underglow_effect_moving_gradient(void) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
         const int hue = state.color.h + col * 28 + state.animation_step;
         pixels[i] = eyelash_effect_rgb(hue, state.color.s, 100);
@@ -688,7 +688,7 @@ static void zmk_rgb_underglow_effect_moving_gradient(void) {
 
 /* 12: Slow neighboring hue/brightness curtains. */
 static void zmk_rgb_underglow_effect_aurora(void) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
         const uint8_t row = eyelash_logical_row(i);
         const uint16_t phase = (state.animation_step + col * 23U + row * 11U) % 180U;
@@ -709,7 +709,7 @@ static void zmk_rgb_underglow_effect_sparkle(void) {
     const uint8_t frac =
         (uint8_t)(((state.animation_step % key_len) * 100U) / key_len);
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
         const uint32_t seed = col * 0x85ebca6bU;
         const uint32_t r0 = eyelash_hash32(seed + frame * 0x9e3779b9U);
@@ -729,7 +729,7 @@ static void zmk_rgb_underglow_effect_sparkle(void) {
 
 /* 14: Warm flame with slow interpolated heat variation. */
 static void zmk_rgb_underglow_effect_fire(void) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
         const uint8_t row = eyelash_logical_row(i);
         const uint32_t seed = col * 0x165667b1U + row * 0x27d4eb2dU;
@@ -760,7 +760,7 @@ static void zmk_rgb_underglow_effect_matrix(void) {
     const uint16_t head = state.animation_step % period;
     const uint16_t tail = sub * 4U;
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint16_t pos = eyelash_logical_column(i) * sub;
         const uint16_t behind = (head + period - pos) % period;
         uint8_t pct = 2U;
@@ -784,7 +784,7 @@ static void zmk_rgb_underglow_effect_matrix(void) {
 static void zmk_rgb_underglow_effect_pastel_flow(void) {
     const uint8_t sat = (uint8_t)(((uint16_t)state.color.s * 48U) / SAT_MAX);
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
         const uint8_t row = eyelash_logical_row(i);
         const int hue = state.color.h + col * 24 + row * 12 + state.animation_step;
@@ -799,7 +799,7 @@ static void zmk_rgb_underglow_effect_pastel_flow(void) {
 
 /* 17: Blue/teal ocean swell. */
 static void zmk_rgb_underglow_effect_ocean(void) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
         const uint8_t row = eyelash_logical_row(i);
         const uint8_t wave =
@@ -814,7 +814,7 @@ static void zmk_rgb_underglow_effect_ocean(void) {
 
 /* 18: Warm sunset gradient, slowly breathing. */
 static void zmk_rgb_underglow_effect_sunset(void) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
         const uint8_t row = eyelash_logical_row(i);
         const int hue = eyelash_palette_hue(330 + (55 * col) / (EYELASH_LOGICAL_COLUMNS - 1U) + row * 3);
@@ -829,7 +829,7 @@ static void zmk_rgb_underglow_effect_sunset(void) {
 
 /* 19: Red/orange lava currents. */
 static void zmk_rgb_underglow_effect_lava(void) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
         const uint8_t row = eyelash_logical_row(i);
         const uint8_t wave1 =
@@ -847,7 +847,7 @@ static void zmk_rgb_underglow_effect_lava(void) {
 
 /* 20: Deep green forest canopy movement. */
 static void zmk_rgb_underglow_effect_forest(void) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
         const uint8_t row = eyelash_logical_row(i);
         const uint8_t wave =
@@ -862,7 +862,7 @@ static void zmk_rgb_underglow_effect_forest(void) {
 
 /* 21: Multi-axis plasma using two smooth triangle fields. */
 static void zmk_rgb_underglow_effect_plasma(void) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
         const uint8_t row = eyelash_logical_row(i);
         const uint8_t a =
@@ -885,7 +885,7 @@ static void zmk_rgb_underglow_effect_comet(void) {
     const uint16_t head = state.animation_step % period;
     const uint16_t tail = sub * 6U;
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint16_t pos = eyelash_logical_column(i) * sub;
         const uint16_t behind = (head + period - pos) % period;
         const uint8_t pct =
@@ -906,7 +906,7 @@ static void zmk_rgb_underglow_effect_dual_comet(void) {
     const uint16_t head2 = (head1 + period / 2U) % period;
     const uint16_t tail = sub * 3U;
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint16_t pos = eyelash_logical_column(i) * sub;
         const uint16_t d1 = (head1 + period - pos) % period;
         const uint16_t d2 = (head2 + period - pos) % period;
@@ -930,7 +930,7 @@ static void zmk_rgb_underglow_effect_dual_scanner(void) {
     uint16_t head1 = (phase <= edge) ? phase : (path - phase);
     uint16_t head2 = edge - head1;
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint16_t pos = eyelash_logical_column(i) * sub;
         const uint16_t d1 = (head1 > pos) ? (head1 - pos) : (pos - head1);
         const uint16_t d2 = (head2 > pos) ? (head2 - pos) : (pos - head2);
@@ -956,7 +956,7 @@ static void zmk_rgb_underglow_effect_edge_in(void) {
     uint16_t left = inset;
     uint16_t right = edge - inset;
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint16_t pos = eyelash_logical_column(i) * sub;
         const uint16_t dl = (left > pos) ? (left - pos) : (pos - left);
         const uint16_t dr = (right > pos) ? (right - pos) : (pos - right);
@@ -975,7 +975,7 @@ static void zmk_rgb_underglow_effect_center_glow(void) {
     const uint8_t wave = eyelash_triangle_percent(state.animation_step, 240U);
     const uint16_t radius = 24U + (uint16_t)((wave * 120U) / 100U);
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint16_t distance =
             (uint16_t)abs((int)eyelash_logical_column(i) - (int)center) * 32U;
         const uint8_t pct = eyelash_peak_percent(distance, radius, 8U);
@@ -989,7 +989,7 @@ static void zmk_rgb_underglow_effect_center_glow(void) {
 static void zmk_rgb_underglow_effect_ripple(void) {
     const uint8_t center = EYELASH_LOGICAL_COLUMNS / 2U;
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t dist =
             (uint8_t)abs((int)eyelash_logical_column(i) - (int)center);
         const uint16_t phase = (state.animation_step + dist * 46U) % 220U;
@@ -1009,7 +1009,7 @@ static void zmk_rgb_underglow_effect_twinkle(void) {
     const uint8_t frac =
         (uint8_t)(((state.animation_step % key_len) * 100U) / key_len);
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint32_t seed = (uint32_t)i * 0x27d4eb2dU;
         const uint32_t r0 = eyelash_hash32(seed + frame * 0x9e3779b9U);
         const uint32_t r1 = eyelash_hash32(seed + (frame + 1U) * 0x9e3779b9U);
@@ -1033,7 +1033,7 @@ static void zmk_rgb_underglow_effect_fireflies(void) {
     const uint8_t frac =
         (uint8_t)(((state.animation_step % key_len) * 100U) / key_len);
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint32_t seed = (uint32_t)i * 0x165667b1U + 0x1234U;
         const uint32_t r0 = eyelash_hash32(seed + frame * 0x85ebca6bU);
         const uint32_t r1 = eyelash_hash32(seed + (frame + 1U) * 0x85ebca6bU);
@@ -1050,7 +1050,7 @@ static void zmk_rgb_underglow_effect_fireflies(void) {
 
 /* 30: Gentle warm candlelight, no hard flicker. */
 static void zmk_rgb_underglow_effect_candle(void) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint32_t seed = (uint32_t)i * 0x85ebca6bU;
         const uint8_t pct =
             eyelash_interpolated_random_level(seed, state.animation_step, 24U, 52U, 88U);
@@ -1071,7 +1071,7 @@ static void zmk_rgb_underglow_effect_embers(void) {
     const uint8_t frac =
         (uint8_t)(((state.animation_step % key_len) * 100U) / key_len);
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint32_t seed = (uint32_t)i * 0x9e3779b9U;
         const uint32_t r0 = eyelash_hash32(seed + frame * 0x165667b1U);
         const uint32_t r1 = eyelash_hash32(seed + (frame + 1U) * 0x165667b1U);
@@ -1086,18 +1086,15 @@ static void zmk_rgb_underglow_effect_embers(void) {
         (state.animation_step + state.animation_speed) % 60000U;
 }
 
-/* 32: Blue/cyan drops move smoothly through the three logical rows. */
+/* 32: Blue/cyan curtains move through the seven logical columns. */
 static void zmk_rgb_underglow_effect_soft_rain(void) {
     const uint16_t sub = 40U;
-    const uint16_t rows = STRIP_NUM_PIXELS / EYELASH_LOGICAL_COLUMNS;
-    const uint16_t period = rows * sub;
+    const uint16_t period = EYELASH_LOGICAL_COLUMNS * sub;
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
-        const uint8_t row = eyelash_logical_row(i);
-        const uint16_t head =
-            (state.animation_step + col * 23U) % period;
-        const uint16_t pos = row * sub;
+        const uint16_t head = state.animation_step % period;
+        const uint16_t pos = col * sub;
         const uint16_t behind = (head + period - pos) % period;
         uint8_t pct = 5U;
 
@@ -1120,7 +1117,7 @@ static void zmk_rgb_underglow_effect_galaxy(void) {
     const uint8_t frac =
         (uint8_t)(((state.animation_step % key_len) * 100U) / key_len);
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
         const uint8_t row = eyelash_logical_row(i);
         const uint32_t seed = (uint32_t)i * 0x85ebca6bU + 0x777U;
@@ -1141,7 +1138,7 @@ static void zmk_rgb_underglow_effect_galaxy(void) {
 
 /* 34: Near-solid user color with a subtle traveling shimmer. */
 static void zmk_rgb_underglow_effect_shimmer(void) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
         const uint8_t row = eyelash_logical_row(i);
         const uint8_t wave =
@@ -1156,7 +1153,7 @@ static void zmk_rgb_underglow_effect_shimmer(void) {
 
 /* 35: Fixed green/cyan/blue northern-light curtains. */
 static void zmk_rgb_underglow_effect_northern_lights(void) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
         const uint8_t row = eyelash_logical_row(i);
         const uint8_t wave1 =
@@ -1177,7 +1174,7 @@ static void zmk_rgb_underglow_effect_column_pulse(void) {
     const uint16_t period = 280U;
     const uint16_t phase_step = period / EYELASH_LOGICAL_COLUMNS;
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
         const uint8_t col = eyelash_logical_column(i);
         const uint16_t phase = (state.animation_step + col * phase_step) % period;
         const uint8_t wave = eyelash_triangle_percent(phase, period);
@@ -1315,6 +1312,10 @@ static void zmk_rgb_underglow_tick(struct k_work *work) {
         break;
     }
 
+    /* All effects write the seven representative colors. Copy the same
+     * target to the other two addresses in each column before smoothing. */
+    for (int i=EYELASH_LOGICAL_COLUMNS;i<STRIP_NUM_PIXELS;i++)
+        pixels[i]=pixels[eyelash_logical_column(i)];
     int err = eyelash_flush_smoothed_frame();
     if (err < 0) {
         LOG_ERR("Failed to update the RGB strip (%d)", err);

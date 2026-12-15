@@ -19,8 +19,8 @@ int main(void){
  uint8_t table[CORNE_EVENT_ROUTES*CORNE_EVENT_BYTES]={0};
  assert(corne_event_table_valid(table));
  assert(corne_event_find(table,0,0)==-1);
- assert(corne_event_valid(1,45,70));
- assert(!corne_event_valid(1,46,70));
+ assert(corne_event_valid(1,47,70));
+ assert(!corne_event_valid(1,48,70));
  assert(!corne_event_valid(8,0x7fffffffu,7));
  assert(!corne_event_valid(3,0,6));
  assert(!corne_event_valid(9,0,7));
@@ -45,13 +45,13 @@ int main(void){
   for role in ('left','right'):
    text=patch_widget(flash_widget(extend_widget((ROOT/'patches/ws2812_widget.c').read_text())),role)
    self.assertIn('#include "corne_event_flash.inc"\n',text)
-   self.assertIn('if(ev&&ev->position<46u)corne_event_flash(ev->state?1u:2u,ev->position);',text)
+   self.assertIn('if(ev&&ev->position<48u)corne_event_flash(ev->state?1u:2u,ev->position);',text)
   event=(ROOT/'dya/v30/event_flash.inc').read_text()
   self.assertIn('k_work_schedule(&event_flash_work,K_MSEC(60))',event)
   self.assertNotIn('zmk_behavior_queue_add(',event)
   self.assertIn('if(!atomic_get(&event_routes_active)||!initialized)return;',event)
   rpc=(ROOT/'dya/v21/corne_v21_rpc.c').read_text()
   self.assertIn('case 56:',rpc);self.assertIn('case 57:',rpc)
-  self.assertEqual(rpc.count('q.op==55||q.op==57;'),2)
+  self.assertEqual(rpc.count('q.op==55||q.op==57||q.op==59'),2)
   self.assertIn('rc=corne_event_flash_reset();if(rc)goto end;',rpc)
 if __name__=='__main__':unittest.main()

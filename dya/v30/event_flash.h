@@ -15,7 +15,7 @@ static inline uint32_t corne_event_id(const uint8_t *row){
 }
 static inline bool corne_event_valid(unsigned kind,uint32_t id,unsigned profile){
     if(!kind)return id==0&&profile==0;
-    return kind<=8u&&id<=0x7ffffffeu&&((kind!=1u&&kind!=2u)||id<46u)&&profile<=70u&&profile!=6u;
+    return kind<=8u&&id<=0x7ffffffeu&&((kind!=1u&&kind!=2u)||id<48u)&&profile<=70u&&profile!=6u;
 }
 static inline void corne_event_pack(uint8_t *row,unsigned kind,uint32_t id,unsigned profile){
     row[0]=(uint8_t)kind;row[1]=(uint8_t)profile;
