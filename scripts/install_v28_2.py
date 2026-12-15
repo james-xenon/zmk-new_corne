@@ -88,4 +88,4 @@ def extend_layer_flash_plan(base,role,edits):
     for name in ('caps_columns.h','caps_columns.inc'):
         target=module/('corne_'+name)
         if target.exists() or target in edits:raise RuntimeError('V31 existing file: '+str(target))
-        put(target,(ROOT/'dya/v31'/name).read_bytes())
+        put(target,(ROOT/'dya/v32'/name.replace('caps_columns','caps_pixels')).read_bytes())

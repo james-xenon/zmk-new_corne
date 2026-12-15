@@ -6,9 +6,9 @@ def once(s,a,b):
     return s.replace(a,b,1)
 def patch_caps_widget(s):
     s=once(s,"static int flush_pixels(void) {",
-           "static uint8_t caps_render_mask,caps_render_brightness;\nstatic int flush_pixels(void) {")
+           "static uint32_t caps_render_mask;static uint8_t caps_render_brightness;\nstatic int flush_pixels(void) {")
     s=once(s,"\tconst uint8_t brightness = (uint8_t)atomic_get(&widget_brightness_percent);\n\tfor (int i = 0; i < WS2812_NUM_PIXELS; i++) {",
-           "\tconst uint8_t default_brightness = (uint8_t)atomic_get(&widget_brightness_percent);\n\tfor (int i = 0; i < WS2812_NUM_PIXELS; i++) {\n        const uint8_t brightness=(caps_render_mask&BIT(i%7))?caps_render_brightness:default_brightness;")
+           "\tconst uint8_t default_brightness = (uint8_t)atomic_get(&widget_brightness_percent);\n\tfor (int i = 0; i < WS2812_NUM_PIXELS; i++) {\n        const uint8_t brightness=(caps_render_mask&BIT(i))?caps_render_brightness:default_brightness;")
     s=once(s,"static bool static_lighting_needed(void) {",'#include "corne_caps_columns.inc"\n\nstatic bool static_lighting_needed(void) {')
     s=once(s,"#if WS2812_HALF_IS_LEFT\n\tif (caps_lock_active) {\n\t\treturn true;\n\t}\n#endif",
            "    if(corne_caps_visible())return true;")
@@ -27,7 +27,7 @@ def patch_caps_widget(s):
         if(request->test_pixel<WS2812_NUM_PIXELS&&!animation_should_abort()){
             buffer_fill((struct led_rgb){0,0,0});
             pixels[request->test_pixel]=(struct led_rgb){.r=48,.g=48,.b=48};
-            if(!flush_pixels())(void)animation_sleep(700u);
+            caps_render_mask=BIT(request->test_pixel);caps_render_brightness=100;\n            if(!flush_pixels())(void)animation_sleep(700u);\n            caps_render_mask=0;
         }
         sync_static_lighting_locked();ws2812_lighting_unlock();return;
     }
@@ -59,7 +59,7 @@ def patch_caps_behavior(s):
     s=once(s,"extern void corne_apply_flash_profile(unsigned profile);",
            "extern void corne_apply_flash_profile(unsigned profile);\nextern int corne_led_test_request(unsigned pixel);\n#if !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)\nextern void corne_caps_receive(uint32_t param,uint32_t color);\n#endif")
     s=once(s,"    if((binding->param1&0xffff0000u)==0x40000000u){",
-           """    if((binding->param1&0xf0000000u)==0x50000000u){
+           """    if((binding->param1&0xf0000000u)==0x70000000u){
 #if !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
         corne_caps_receive(binding->param1,binding->param2);
 #endif
