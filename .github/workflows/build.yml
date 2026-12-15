@@ -1,4 +1,4 @@
-name: Build Corne V27
+name: Build Corne V28.3
 
 on:
   workflow_dispatch:
@@ -21,7 +21,7 @@ jobs:
         run: |
           set -eu
           python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2'
-          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py tests/test_v18_host.py tests/test_v18_5_host.py tests/test_v20_host.py tests/test_v21_host.py tests/test_v21_3_host.py tests/test_v21_4_host.py tests/test_v21_5_host.py tests/test_v22_host.py tests/test_v22_settings_host.py tests/test_v22_flash_package.py tests/test_v23_host.py tests/test_v23_direct_host.py tests/test_v24_host.py tests/test_v25_host.py tests/test_v27_host.py; do
+          for test in tests/test_v12_host.py tests/test_v13_host.py tests/test_v14_host.py tests/test_v15_host.py tests/test_v16_host.py tests/test_v17_host.py tests/test_v18_host.py tests/test_v18_5_host.py tests/test_v20_host.py tests/test_v21_host.py tests/test_v21_3_host.py tests/test_v21_4_host.py tests/test_v21_5_host.py tests/test_v22_host.py tests/test_v22_settings_host.py tests/test_v22_flash_package.py tests/test_v23_host.py tests/test_v23_direct_host.py tests/test_v24_host.py tests/test_v25_host.py tests/test_v27_host.py tests/test_v28_1_host.py tests/test_v28_2_host.py tests/test_v28_3_host.py; do
             python3 "$test"
           done
 
@@ -126,6 +126,24 @@ jobs:
       - name: West Update
         working-directory: ${{ env.base_dir }}
         run: west update --fetch-opt=--filter=tree:0
+
+      - name: Export pinned Runtime Tap Dance source for development
+        if: ${{ contains(matrix.shield, 'eyelash_corne_left') }}
+        working-directory: ${{ env.base_dir }}
+        shell: sh -e {0}
+        run: |
+          set -eu
+          module=modules/zmk-feature-runtime-tapdance
+          rev=3ed2c36ed94b16601eeba2ed39a27cc93e9a53ee
+          test "$(git -c safe.directory="$(pwd)/$module" -C "$module" rev-parse HEAD)" = "$rev"
+          git -c safe.directory="$(pwd)/$module" -C "$module" archive --format=zip --prefix=runtime-tapdance/ --output="${{ env.build_dir }}/runtime-tapdance-source.zip" "$rev"
+      - name: Upload Runtime Tap Dance source
+        if: ${{ contains(matrix.shield, 'eyelash_corne_left') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: corne-runtime-tapdance-source
+          path: ${{ env.build_dir }}/runtime-tapdance-source.zip
+          if-no-files-found: error
 
       - name: Verify clean stock dependencies
         if: ${{ !contains(matrix.shield, 'eyelash_corne_left') }}

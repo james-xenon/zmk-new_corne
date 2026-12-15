@@ -56,7 +56,8 @@ int main(void){
     assert(corne_control_encode(p,CORNE_CONTROL_RESET,0,NULL,0)==-EINVAL);
     assert(corne_control_encode(p,CORNE_CONTROL_RESET,0,NULL,123|(1u<<30))==-EINVAL);
     assert(corne_control_encode(p,CORNE_CONTROL_RESET,0,NULL,123|(3u<<30))==-EINVAL);
-    assert(corne_control_encode(p,CORNE_CONTROL_FLASH_RESET,7,NULL,0)==-EINVAL);
+    assert(!corne_control_encode(p,CORNE_CONTROL_FLASH_RESET,70,NULL,0));
+    assert(corne_control_encode(p,CORNE_CONTROL_FLASH_RESET,71,NULL,0)==-EINVAL);
     puts("V24 wire: all seven profiles, RGB, reset, malformed and out-of-range records");
 }
 """

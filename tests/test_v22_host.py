@@ -115,7 +115,7 @@ int main(void){
 """
 FLASH_STUB=r"""
 #define CORNE_FLASH_FIELDS 7u
-#define CORNE_FLASH_PROFILES 7u
+#define CORNE_FLASH_PROFILES 71u
 #define CONFIG_WS2812_WIDGET_BATTERY_COLOR_CRITICAL 0xff0000
 #define CONFIG_WS2812_WIDGET_BATTERY_REMINDER_COLOR 0xff3300
 #define CONFIG_WS2812_WIDGET_BATTERY_FADE_IN_MS 100
@@ -151,6 +151,10 @@ int main(void){
     assert(!corne_flash_reset(6)&&corne_low_battery_enabled());
     assert(!corne_flash_get(4,false,b));b[6]=0;assert(!corne_flash_set(4,b));
     assert(!corne_flash_apply(4,r).repeat_count);
+    assert(!corne_flash_get(70,false,b)&&b[6]==0);
+    b[0]=0xabcdef;b[6]=1;assert(!corne_flash_set(70,b));
+    assert(!corne_flash_get(70,false,a)&&a[0]==0xabcdef&&a[6]==1);
+    assert(corne_flash_get(71,false,b)==-ERANGE);
     puts("Flash profiles: independent colors/timing, persistence/reload, failed save, defaults, low-battery disable and threshold OK");
 }
 """

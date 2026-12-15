@@ -8,7 +8,7 @@
 #define CORNE_MSG_READ 0u
 #define CORNE_MSG_RGB_PAGE 74u
 #define CORNE_MSG_FLASH_PAGE 75u
-#define CORNE_MSG_LAST_PAGE 81u
+#define CORNE_MSG_LAST_PAGE (CORNE_MSG_FLASH_PAGE + CORNE_FLASH_PROFILES - 1u)
 static inline bool corne_msg_page_valid(unsigned page){
     return page<=13||(page>=16&&page<=CORNE_MSG_LAST_PAGE&&page!=59);
 }

@@ -2218,5 +2218,34 @@
 			>;
 			sensor-bindings = <&inc_dec_kp LC(RIGHT) LC(LEFT)>;
 		};
+
+		// V28.1: nine additional ZMK Studio layer slots (IDs 23-31).
+		studio_extra_23 {
+			status = "reserved";
+		};
+		studio_extra_24 {
+			status = "reserved";
+		};
+		studio_extra_25 {
+			status = "reserved";
+		};
+		studio_extra_26 {
+			status = "reserved";
+		};
+		studio_extra_27 {
+			status = "reserved";
+		};
+		studio_extra_28 {
+			status = "reserved";
+		};
+		studio_extra_29 {
+			status = "reserved";
+		};
+		studio_extra_30 {
+			status = "reserved";
+		};
+		studio_extra_31 {
+			status = "reserved";
+		};
 	};
 };

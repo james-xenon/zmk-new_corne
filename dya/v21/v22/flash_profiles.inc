@@ -20,6 +20,7 @@ bool corne_flash_valid(unsigned i,const int32_t *v){
     return v[5]*(v[1]+v[2]+v[3]+v[4])<=16000;
 }
 static void flash_defaults(unsigned i,bool compiled,int32_t *v){
+    if(i>=7u){const int32_t a[]={0xff9040,180,240,180,120,2,0};memcpy(v,a,sizeof(a));return;}
     if(i<4){
         int32_t style[CORNE_STYLE_COUNT];corne_style_get(compiled,style);
         v[0]=style[4+i];v[1]=style[8];v[2]=style[9];v[3]=style[10];
@@ -112,7 +113,7 @@ static int32_t corne_low_battery_interval(void){int32_t v[CORNE_FLASH_FIELDS];co
  * nine-command queue burst. Report EINPROGRESS before acknowledging. */
 struct flash_command {unsigned index;bool reset;int32_t v[CORNE_FLASH_FIELDS];};
 static struct flash_command flash_job;
-static int32_t flash_result[CORNE_FLASH_PROFILES]={-EAGAIN,-EAGAIN,-EAGAIN,-EAGAIN,-EAGAIN,-EAGAIN,-EAGAIN};
+static int32_t flash_result[CORNE_FLASH_PROFILES]={[0 ... CORNE_FLASH_PROFILES-1]=-EAGAIN};
 static struct k_spinlock flash_result_lock;
 static bool flash_busy;
 extern bool corne_activity_note_remote(void);

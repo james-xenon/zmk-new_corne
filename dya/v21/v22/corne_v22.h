@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #define CORNE_V22_REVISION 48u
 #define CORNE_RUNTIME_HT_SLOTS 32u
-#define CORNE_FLASH_PROFILES 7u
+#define CORNE_FLASH_PROFILES 71u /* 0..5 legacy, 6 policy, 7..70 custom */
 #define CORNE_FLASH_FIELDS 7u
 #define CORNE_FLASH_TAG 0xc21b0000u
 void corne_resources_memory(int32_t *v);

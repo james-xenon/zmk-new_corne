@@ -274,6 +274,8 @@ static int hold_tap_parameter_metadata''')
     cm=extend_direct_plan(base,role,edits,cm)
     from port_v27_messages import extend_message_plan
     extend_message_plan(base,role,edits)
+    from install_v28_2 import extend_layer_flash_plan
+    extend_layer_flash_plan(base,role,edits)
     put(cmake,cm)
     return edits,info
 
