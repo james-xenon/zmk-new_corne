@@ -114,6 +114,9 @@ extern int corne_layer_flash_page2(unsigned page,int32_t *out);
 extern int corne_layer_glow_page(unsigned page,int32_t *out);
 extern int corne_layer_glow_set(unsigned layer,int32_t color);
 extern int corne_layer_glow_reset(void);
+extern int corne_event_flash_page(unsigned page,int32_t *out);
+extern int corne_event_flash_set(unsigned slot,unsigned kind,uint32_t id,unsigned profile);
+extern int corne_event_flash_reset(void);
 static int reset_scope_impl(corne_v21_Response *r,unsigned mask,bool peer) {
     // Deliberately scoped; never erase bonds, split identity, or unrelated settings.
     if (!mask || (mask&~CORNE_RESET_ALL)) return -EINVAL;
@@ -206,6 +209,7 @@ static int reset_scope_impl(corne_v21_Response *r,unsigned mask,bool peer) {
         rc=corne_style_reset();if(rc)goto end;
         rc=corne_layer_flash_reset();if(rc)goto end;
         rc=corne_layer_glow_reset();if(rc)goto end;
+        rc=corne_event_flash_reset();if(rc)goto end;
         done|=16384u;if(peer){rc=style_peer(255,0);if(rc)goto end;}
     }
     if (mask&32768u) {
@@ -273,8 +277,8 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
     if (q.op>=14 && zmk_studio_core_get_lock_state()!=ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED) {
         r->status=-EACCES; return true;
     }
-    bool writes=q.op==30 || q.op==32 || q.op==34 || q.op==35 || q.op==36 || q.op==38 || q.op==27 || q.op==21 || q.op==16 || q.op==17 || q.op==19 || q.op==4 || q.op==5 || q.op==7 || q.op==8 || q.op==12 || q.op==42 || q.op==43 || q.op==46 || q.op==47 || q.op==51 || q.op==53 || q.op==55;
-    bool lighting_write=q.op==7||q.op==21||q.op==30||q.op==46||q.op==47||q.op==51||q.op==53||q.op==55;
+    bool writes=q.op==30 || q.op==32 || q.op==34 || q.op==35 || q.op==36 || q.op==38 || q.op==27 || q.op==21 || q.op==16 || q.op==17 || q.op==19 || q.op==4 || q.op==5 || q.op==7 || q.op==8 || q.op==12 || q.op==42 || q.op==43 || q.op==46 || q.op==47 || q.op==51 || q.op==53 || q.op==55||q.op==57;
+    bool lighting_write=q.op==7||q.op==21||q.op==30||q.op==46||q.op==47||q.op==51||q.op==53||q.op==55||q.op==57;
     enum zmk_activity_state activity=zmk_activity_get_state();
     if (writes && (zmk_studio_core_get_lock_state()!=ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED ||
         (activity!=ZMK_ACTIVITY_ACTIVE&&!(lighting_write&&activity==ZMK_ACTIVITY_IDLE)) ||
@@ -457,7 +461,7 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
         r->status=corne_recovery_resume();break;
     case 39: // Additional operation revision and persistence schema.
         r->values_count=6;r->values[0]=CORNE_SERVICE_SCHEMA;r->values[1]=CORNE_V22_REVISION;
-        r->values[2]=CORNE_QUEUE_MIN;r->values[3]=CORNE_QUEUE_MAX;r->values[4]=CORNE_LATENCY_MAX;r->values[5]=8u|16u|32u;break; /* V27 split messages + V28.2 layer flash routes */
+        r->values[2]=CORNE_QUEUE_MIN;r->values[3]=CORNE_QUEUE_MAX;r->values[4]=CORNE_LATENCY_MAX;r->values[5]=8u|16u|32u|64u;break; /* V27 split messages + V28.2 layer flash routes */
     case 40: // On-demand central resources; no permanent monitor.
         if(q.offset>1||q.index>4){r->status=-EINVAL;break;}
         r->values_count=4;
@@ -541,6 +545,12 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
     case 55:
         if(q.offset||q.values_count!=1||q.index>=32){r->status=-EINVAL;break;}
         r->status=corne_layer_glow_set(q.index,q.values[0]);break;
+    case 56:
+        if(q.offset||q.values_count||q.index>=13){r->status=-EINVAL;break;}
+        r->status=corne_event_flash_page(q.index,r->values);if(!r->status)r->values_count=15;break;
+    case 57:
+        if(q.offset||q.values_count!=3||q.index>=64||q.values[0]<0||q.values[1]<0||q.values[2]<0){r->status=-EINVAL;break;}
+        r->status=corne_event_flash_set(q.index,q.values[0],q.values[1],q.values[2]);break;
     default: r->status=-ENOTSUP; break;
     }
     return true;

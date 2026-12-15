@@ -278,6 +278,8 @@ static int hold_tap_parameter_metadata''')
     extend_layer_flash_plan(base,role,edits)
     from install_v29_tapdance import extend_tapdance_plan
     extend_tapdance_plan(base,role,edits)
+    from install_v30_events import extend_event_plan
+    extend_event_plan(base,role,edits)
     put(cmake,cm)
     return edits,info
 

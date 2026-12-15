@@ -1,0 +1,28 @@
+[
+  {
+    "module": "zmk-feature-runtime-macro",
+    "file": "src/behaviors/behavior_runtime_macro.c",
+    "sha256": "cee128b248f8401e8ef90e25b2e680a37fff3a6cb084e760d4dd7f3c999ef63f",
+    "changes": [
+      [
+        "    int ret = zmk_runtime_macro_play(binding->param1, &event);",
+        "    int ret = zmk_runtime_macro_play(binding->param1, &event);\n    if(ret>=0)corne_event_flash(3u,binding->param1);"
+      ]
+    ]
+  },
+  {
+    "module": "zmk-feature-runtime-combo",
+    "file": "src/runtime_combo/runtime_combo.c",
+    "sha256": "1f7c526f7976c77795d97f1b51c38878cb2776975947e3489296d30364d904da",
+    "changes": [
+      [
+        "    return zmk_behavior_invoke_binding(&combo->behavior, event, true);",
+        "    int ret=zmk_behavior_invoke_binding(&combo->behavior,event,true);\n    if(ret>=0)corne_event_flash(4u,combo_idx);\n    return ret;"
+      ],
+      [
+        "    return zmk_behavior_invoke_binding(&combo->behavior, event, false);",
+        "    int ret=zmk_behavior_invoke_binding(&combo->behavior,event,false);\n    if(ret>=0)corne_event_flash(5u,combo_idx);\n    return ret;"
+      ]
+    ]
+  }
+]
