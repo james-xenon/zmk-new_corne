@@ -10,7 +10,7 @@
 #define CORNE_MSG_FLASH_PAGE 75u
 #define CORNE_MSG_LAST_PAGE (CORNE_MSG_FLASH_PAGE + CORNE_FLASH_PROFILES - 1u)
 static inline bool corne_msg_page_valid(unsigned page){
-    return page<=13||(page>=16&&page<=CORNE_MSG_LAST_PAGE&&page!=59);
+    return page==146u||page<=13||(page>=16&&page<=CORNE_MSG_LAST_PAGE&&page!=59);
 }
 /* The last two bytes of every existing control record are reserved zero.
  * Reuse them for a nonzero sequence number. No reset command on this lane. */

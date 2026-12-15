@@ -40,7 +40,9 @@ static bool persistent_slot_active(""")
     s=once(s,'static int key_activity_listener_cb(const zmk_event_t *eh) {\n\tconst struct zmk_position_state_changed *ev = as_zmk_position_state_changed(eh);',
            'static int key_activity_listener_cb(const zmk_event_t *eh) {\n\tconst struct zmk_position_state_changed *ev = as_zmk_position_state_changed(eh);\n#if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)\n    if(ev&&ev->position<48u)corne_event_flash(ev->state?1u:2u,ev->position);\n#endif')
     from install_v31_lighting import patch_caps_widget
-    return patch_caps_widget(s)
+    s=patch_caps_widget(s)
+    from install_v33_diag import patch_diag_widget
+    return patch_diag_widget(s)
 def patch_behavior(s):
     s=once(s,'#include <zmk_ws2812_widget/widget.h>',
            '#include <zmk_ws2812_widget/widget.h>\n'
@@ -67,7 +69,9 @@ static const struct behavior_parameter_metadata flash_metadata={.sets_len=1,.set
 static const struct behavior_driver_api behavior_ws2812_lsync_driver_api = {""")
     s=once(s,'.get_parameter_metadata = zmk_behavior_get_empty_param_metadata,','.parameter_metadata = &flash_metadata,')
     from install_v31_lighting import patch_caps_behavior
-    return patch_caps_behavior(s)
+    s=patch_caps_behavior(s)
+    from install_v33_diag import patch_diag_behavior
+    return patch_diag_behavior(s)
 def extend_layer_flash_plan(base,role,edits):
     module=base/'zmk-ws2812-driver/src'
     widget=module/'widget.c'
@@ -89,3 +93,7 @@ def extend_layer_flash_plan(base,role,edits):
         target=module/('corne_'+name)
         if target.exists() or target in edits:raise RuntimeError('V31 existing file: '+str(target))
         put(target,(ROOT/'dya/v32'/name.replace('caps_columns','caps_pixels')).read_bytes())
+    for name in ('diag_patterns.h','diag_patterns.inc'):
+        target=module/('corne_'+name)
+        if target.exists() or target in edits:raise RuntimeError('V33 existing file: '+str(target))
+        put(target,(ROOT/'dya/v33'/name).read_bytes())

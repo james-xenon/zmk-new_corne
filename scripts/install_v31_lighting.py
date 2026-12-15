@@ -22,22 +22,67 @@ def patch_caps_widget(s):
     s=once(s,"        corne_glow_disconnect();","        corne_glow_disconnect();\n        corne_caps_disconnect();")
     s=once(s,"\tINDICATOR_KIND_CONNECTIVITY,\n};","\tINDICATOR_KIND_CONNECTIVITY,\n    INDICATOR_KIND_LED_TEST,\n};")
     s=once(s,"\tuint8_t repeat_count;\n\tuint32_t queued_ms;","\tuint8_t repeat_count;\n    uint8_t test_pixel;\n\tuint32_t queued_ms;")
-    s=once(s,"    critical_animation_running = request->kind == INDICATOR_KIND_BATTERY_CRITICAL;",
-           """    if(request->kind==INDICATOR_KIND_LED_TEST){
-        if(request->test_pixel<WS2812_NUM_PIXELS&&!animation_should_abort()){
-            buffer_fill((struct led_rgb){0,0,0});
-            pixels[request->test_pixel]=(struct led_rgb){.r=48,.g=48,.b=48};
-            caps_render_mask=BIT(request->test_pixel);caps_render_brightness=100;\n            if(!flush_pixels())(void)animation_sleep(700u);\n            caps_render_mask=0;
-        }
-        sync_static_lighting_locked();ws2812_lighting_unlock();return;
+    s=once(s,"static void execute_indicator_request(const struct indicator_request *request) {",
+           """/* V32.1: explicit diagnostics are independent of passive indications.
+ * IDLE and an expired display timer are not system sleep. Only the worker
+ * temporarily acquires the existing RGB lease; no activity/timer reset. */
+static bool corne_led_test_allowed(void) {
+    return initialized && device_is_ready(led_strip) &&
+        !corne_activity_sleep_transition() &&
+        zmk_activity_get_state()!=ZMK_ACTIVITY_SLEEP;
+}
+static bool corne_led_test_current(const struct indicator_request *request) {
+    return request->test_pixel<WS2812_NUM_PIXELS &&
+        (uint32_t)request->display_epoch==(uint32_t)atomic_get(&display_epoch) &&
+        (uint32_t)(k_uptime_get_32()-request->queued_ms)<=CORNE_INDICATOR_MAX_AGE_MS &&
+        corne_led_test_allowed();
+}
+static void execute_led_test_request(const struct indicator_request *request) {
+    k_mutex_lock(&ws2812_lighting_mutex,K_FOREVER);
+    if(!corne_led_test_current(request)){
+        ws2812_lighting_unlock();return;
     }
-    critical_animation_running = request->kind == INDICATOR_KIND_BATTERY_CRITICAL;""")
+    atomic_set(&animation_abort,0);
+    k_sem_reset(&animation_abort_sem);
+    const bool was_idle=display_is_idle();
+    /* Acquire the overlay BEFORE temporarily allowing the rail. The normal
+     * renderer stays suspended; only the raw test frame is sent. */
+    if(!acquire_widget_strip_locked()){
+        ws2812_lighting_unlock();return;
+    }
+    int rc=was_idle?zmk_rgb_underglow_widget_set_idle(false):0;
+    if(!rc&&corne_led_test_current(request)&&!animation_should_abort()){
+        buffer_fill((struct led_rgb){0,0,0});
+        pixels[request->test_pixel]=(struct led_rgb){.r=48,.g=48,.b=48};
+        /* Deliberately bypass the static widget brightness and its display
+         * idle gate. The shared RGB manager still enforces sleep, rail,
+         * SPI bus and overlay ownership checks. No column expansion. */
+        rc=corne_rgb_widget_write(pixels,WS2812_NUM_PIXELS);
+        if(!rc)(void)animation_sleep(700u);
+    }
+    if(rc<0)LOG_WRN("LED test frame or lease failed: %d",rc);
+    /* Restore the current state under the same mutex. If the screen had
+     * timed out, return it to OFF before releasing the overlay. A real
+     * key wake waiting for this mutex can then proceed normally. */
+    if(was_idle){
+        int idle_rc=zmk_rgb_underglow_widget_set_idle(true);
+        int release_rc=release_widget_strip_locked();
+        if(idle_rc<0||release_rc<0)atomic_set(&idle_reconcile_pending,1);
+    }else{
+        (void)sync_static_lighting_locked();
+    }
+    ws2812_lighting_unlock();
+}
+static void execute_indicator_request(const struct indicator_request *request) {
+    if(request->kind==INDICATOR_KIND_LED_TEST){
+        execute_led_test_request(request);return;
+    }""")
     s=once(s,"static void enqueue_indicator(struct indicator_request request, bool periodic) {",
            """int corne_led_test_request(unsigned pixel);
 int corne_led_test_request(unsigned pixel){
     if(pixel>=WS2812_NUM_PIXELS)return -ERANGE;
-    if(!initialized||!indication_allowed(false)||display_is_idle()||
-       corne_activity_sleep_transition()||zmk_activity_get_state()!=ZMK_ACTIVITY_ACTIVE)return -EBUSY;
+    if(!initialized||!device_is_ready(led_strip))return -EAGAIN;
+    if(!corne_led_test_allowed())return -EBUSY;
     struct indicator_request r={.kind=INDICATOR_KIND_LED_TEST,.test_pixel=pixel,
        .repeat_count=1,.queued_ms=k_uptime_get_32(),.display_epoch=atomic_get(&display_epoch)};
     return k_msgq_put(&indicator_msgq,&r,K_NO_WAIT);

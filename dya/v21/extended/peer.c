@@ -197,6 +197,7 @@ int corne_peer_result(unsigned id,int32_t *out){
 }
 #else
 extern int corne_battery_read_percent(void);
+extern void corne_diag_status(int32_t *out);
 static int peer_values(unsigned page,int32_t *v){
     memset(v,0,4*sizeof(int32_t));
     if(page==0){struct corne_v18_limits limits=corne_v18_get_limits();v[0]=limits.idle_ms;v[1]=limits.sleep_ms;v[2]=corne_battery_read_percent();v[3]=corne_v21_watchdog_enabled();}
@@ -215,6 +216,7 @@ static int peer_values(unsigned page,int32_t *v){
     else if(page==54||page==55)corne_resources_nvs(page==54,v);
     else if(page==56||page==57)corne_resources_cpu(page==57,v);
     else if(page==58)corne_rgb_remote_status(v);
+    else if(page==146u)corne_diag_status(v);
     else if(page>=60&&page<=73){
         unsigned i=(page-60)/2,half=(page-60)%2;
         int32_t a[CORNE_FLASH_FIELDS];if(corne_flash_get(i,false,a))return -EIO;
