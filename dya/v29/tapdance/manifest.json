@@ -3,19 +3,19 @@
   "files": {
     "include/cormoran/runtime_tapdance/runtime_tapdance.h": {
       "before": "40d734f706e4850f7c7984018ec8840cba6d2b430ce9a212f915d5d743dbb517",
-      "after": "801ec405fd4029783caa689c666cadd2ddc63d5622972d68cd9f98b5d12ded30"
+      "after": "73dee35c79eb5b7be5feb25dcb5344aa8dd44614b9f8760b798e7323c39311c7"
     },
     "src/runtime_tapdance/runtime_tapdance.c": {
       "before": "eaff561f72b68e287ef6b89a1009a119ae51839d0e9d5afca97205d2ca9c6ea8",
-      "after": "cc153e736422c6df4991a9d03f8a5daf571be3a856d528f57442cfbb65105abd"
+      "after": "1fd87843fa1d358c4e438b97f31cb5a55ac90c4ccc479bbd2f44bf41a90004dc"
     },
     "proto/cormoran/runtime-tapdance/runtime_tapdance.proto": {
       "before": "d204f8bbfe98bbb8a71aa819ec555218484663eb6b5fe181dbcbfe4c23e71b84",
-      "after": "38b96147fce2547adfd9feecf779f34ce29bda4fa3c1b89769cb954f583a8fea"
+      "after": "6bda0360d5a2c18563cf467a4d65ad8638a7014930f07174ecb35fd0a0d5772d"
     },
     "src/studio/runtime_tapdance_handler.c": {
       "before": "03181ef0a3c2a39058e53a78a1e21ae7e9b67597774b6f32edb1bbb6684573f5",
-      "after": "6bd17f809899075527e8b52939f16c796a26e20da8105c20863c371935c2cd03"
+      "after": "d2517055fa30f561e3052dc584204c142c65366b6e19168ea28f796eeb52a41f"
     }
   }
 }

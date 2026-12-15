@@ -73,7 +73,7 @@ static int binding_from_value(const struct zmk_custom_setting_behavior_value *va
 }
 
 static int validate(const struct zmk_runtime_tapdance_config *config) {
-    if (config->interval_override_ms > 2000u) return -EINVAL;
+    if (config->interval_override_ms > 2000u || config->first_interval_ms > 2000u || config->second_interval_ms > 2000u) return -EINVAL;
     struct zmk_behavior_binding binding;
     int ret = binding_from_value(&config->single_binding, &binding);
     if (ret < 0) {
@@ -119,14 +119,15 @@ static int decode_entry(const struct zmk_custom_setting *entry,
     if (ret < 0) {
         return ret;
     }
-    /* v4 records have no override; v5 adds a little-endian uint16.
-     * No bulk migration: inherited settings retain their exact old format. */
-    if (size < 38 || (packed[0] != 4 && packed[0] != 5) || packed[1] == 0 ||
+    /* v4/v5 retain their original layout. v6 stores two stage intervals
+     * in the unused high halves of uint16 behavior IDs, keeping the
+     * maximum serialized size at 64 bytes, including the full name. */
+    if (size < 38 || (packed[0] != 4 && packed[0] != 5 && packed[0] != 6) || packed[1] == 0 ||
         packed[1] > CONFIG_ZMK_RUNTIME_TAPDANCE_NAME_MAX_LEN ||
-        size != (size_t)packed[1] + (packed[0] == 5 ? 40u : 38u)) {
+        size != (size_t)packed[1] + (packed[0] >= 5 ? 40u : 38u)) {
         return -EINVAL;
     }
-    uint16_t interval = packed[0] == 5 ? sys_get_le16(packed + size - 2) : 0;
+    uint16_t interval = packed[0] >= 5 ? sys_get_le16(packed + size - 2) : 0;
     if (interval > 2000u || (packed[0] == 5 && !interval)) return -EINVAL;
     if (name) {
         if (name_size <= packed[1]) {
@@ -138,10 +139,13 @@ static int decode_entry(const struct zmk_custom_setting *entry,
     if (config) {
         config->interval_override_ms = interval;
         const uint8_t *p = packed + 2 + packed[1];
+        config->first_interval_ms=packed[0]==6?(uint16_t)(sys_get_le32(p)>>16):0;
+        config->second_interval_ms=packed[0]==6?(uint16_t)(sys_get_le32(p+12)>>16):0;
+        if(config->first_interval_ms>2000u||config->second_interval_ms>2000u)return -EINVAL;
         config->single_binding = (struct zmk_custom_setting_behavior_value){
-            sys_get_le32(p), sys_get_le32(p + 4), sys_get_le32(p + 8)};
+            packed[0]==6?(sys_get_le32(p)&0xffffu):sys_get_le32(p), sys_get_le32(p + 4), sys_get_le32(p + 8)};
         config->double_binding = (struct zmk_custom_setting_behavior_value){
-            sys_get_le32(p + 12), sys_get_le32(p + 16), sys_get_le32(p + 20)};
+            packed[0]==6?(sys_get_le32(p+12)&0xffffu):sys_get_le32(p+12), sys_get_le32(p + 16), sys_get_le32(p + 20)};
         config->triple_binding = (struct zmk_custom_setting_behavior_value){
             sys_get_le32(p + 24), sys_get_le32(p + 28), sys_get_le32(p + 32)};
         return validate(config);
@@ -155,24 +159,27 @@ static int encode_entry(const char *name, const struct zmk_runtime_tapdance_conf
     if (name_len == 0 || name_len > CONFIG_ZMK_RUNTIME_TAPDANCE_NAME_MAX_LEN) {
         return -EMSGSIZE;
     }
-    if (config->interval_override_ms > 2000u) return -EINVAL;
+    if (config->interval_override_ms > 2000u || config->first_interval_ms > 2000u || config->second_interval_ms > 2000u) return -EINVAL;
+    bool stages=config->first_interval_ms||config->second_interval_ms;
+    bool extended=stages||config->interval_override_ms;
+    if(config->single_binding.behavior_id>=UINT16_MAX||config->double_binding.behavior_id>=UINT16_MAX||config->triple_binding.behavior_id>=UINT16_MAX)return -EINVAL;
     *value = (struct zmk_custom_setting_value){.type = ZMK_CUSTOM_SETTING_VALUE_TYPE_BYTES,
-                                               .size = 38 + name_len + (config->interval_override_ms ? 2 : 0)};
+                                               .size = 38 + name_len + (extended ? 2 : 0)};
     uint8_t *p = value->bytes_value;
-    p[0] = config->interval_override_ms ? 5 : 4;
+    p[0] = stages ? 6 : (extended ? 5 : 4);
     p[1] = name_len;
     memcpy(p + 2, name, name_len);
     p += 2 + name_len;
-    sys_put_le32(config->single_binding.behavior_id, p);
+    sys_put_le32(config->single_binding.behavior_id|((uint32_t)config->first_interval_ms<<16), p);
     sys_put_le32(config->single_binding.param1, p + 4);
     sys_put_le32(config->single_binding.param2, p + 8);
-    sys_put_le32(config->double_binding.behavior_id, p + 12);
+    sys_put_le32(config->double_binding.behavior_id|((uint32_t)config->second_interval_ms<<16), p + 12);
     sys_put_le32(config->double_binding.param1, p + 16);
     sys_put_le32(config->double_binding.param2, p + 20);
     sys_put_le32(config->triple_binding.behavior_id, p + 24);
     sys_put_le32(config->triple_binding.param1, p + 28);
     sys_put_le32(config->triple_binding.param2, p + 32);
-    if (config->interval_override_ms) sys_put_le16(config->interval_override_ms, p + 36);
+    if (extended) sys_put_le16(config->interval_override_ms, p + 36);
     return 0;
 }
 
@@ -532,17 +539,23 @@ int zmk_runtime_tapdance_set_timeout_ms(uint32_t value, bool persist) {
         persist ? ZMK_CUSTOM_SETTING_WRITE_MODE_PERSIST : ZMK_CUSTOM_SETTING_WRITE_MODE_MEMORY);
 }
 
-int zmk_runtime_tapdance_set_entry_interval(uint32_t index, uint32_t value, bool persist) {
-    if (value > 2000u) return -EINVAL;
+int zmk_runtime_tapdance_set_stage_interval(uint32_t index,uint32_t stage,uint32_t value,bool persist) {
+    if (value > 2000u || stage > 2u) return -EINVAL;
     k_mutex_lock(&tapdance_lock, K_FOREVER);
     struct zmk_runtime_tapdance_config config;
     int ret = read_raw(index, &config);
     if (ret == 0) {
-        config.interval_override_ms = (uint16_t)value;
+        if(stage==1u)config.first_interval_ms=(uint16_t)value;
+        else if(stage==2u)config.second_interval_ms=(uint16_t)value;
+        else config.interval_override_ms=(uint16_t)value;
         ret = write_raw_locked(index, &config, persist);
     }
     k_mutex_unlock(&tapdance_lock);
     return ret;
+}
+
+int zmk_runtime_tapdance_set_entry_interval(uint32_t index, uint32_t value, bool persist) {
+    return zmk_runtime_tapdance_set_stage_interval(index,0u,value,persist);
 }
 
 static int migrate_legacy_config(uint32_t index, const struct zmk_runtime_tapdance_config *config) {
@@ -818,7 +831,8 @@ int zmk_runtime_tapdance_pressed(uint32_t slot, struct zmk_behavior_binding_even
     if (!seq->pressed && !seq->decided) {
         seq->pressed = true;
         seq->taps++;
-        seq->deadline = event.timestamp + seq->interval;
+        unsigned stage_interval=seq->taps==1u?seq->config.first_interval_ms:seq->config.second_interval_ms;
+        seq->deadline = event.timestamp + (stage_interval?stage_interval:seq->interval);
         uint8_t max_taps = seq->config.triple_binding.behavior_id   ? 3
                            : seq->config.double_binding.behavior_id ? 2
                                                                     : 1;

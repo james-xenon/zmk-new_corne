@@ -56,6 +56,18 @@ int main(void){
   for(unsigned i=0;i<40;i++)q=corne_column_slew(q,0,rise,1000);
   assert(q==0);
  }
+ for(unsigned target=1;target<=255;target+=17){
+  for(unsigned ms=50;ms<=2000;ms+=50){
+   uint16_t q=0,previous=0;
+   for(unsigned i=0;i<500;i++){q=corne_column_envelope(q,target,ms,ms);assert(q>=previous&&q<=target*256u);previous=q;}
+   assert(q==target*256u);
+   for(unsigned i=0;i<500;i++){q=corne_column_envelope(q,0,ms,ms);assert(q<=previous);previous=q;}
+   assert(q==0);
+  }
+ }
+ assert(corne_column_envelope(0,20,0,2000)==5120);
+ assert(corne_column_envelope(5120,0,2000,0)==0);
+ assert(corne_column_envelope(0,20,1000,1000)<corne_column_envelope(0,20,100,100));
  assert(corne_column_slew(0,255,0,2000)==65280);
  assert(corne_column_slew(65280,0,2000,0)==0);
  int32_t v[3],fade[]={425,950,0},mask[]={5,0,0},cap[]={0x123456,37,3},inherit[]={-1,0,0};

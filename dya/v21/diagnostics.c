@@ -69,3 +69,36 @@ int corne_v21_diag_get(unsigned position,int32_t *out) {
     out[4]=rows[position].rapid; out[5]=rows[position].repeated;
     k_spin_unlock(&diag_lock,k); return 0;
 }
+
+
+/* V35 diagnostic stream: capture for at most 15 s without renewal. */
+#include "corne_trace.h"
+static struct corne_trace_ring trace_ring;
+static struct k_spinlock trace_lock;
+static atomic_t trace_enabled;
+static int64_t trace_until;
+static bool trace_live_locked(void){
+ if(atomic_get(&trace_enabled)&&k_uptime_get()>=trace_until)atomic_clear(&trace_enabled);
+ return atomic_get(&trace_enabled)!=0;
+}
+void corne_trace_note(unsigned kind,uint32_t pos,unsigned layer,bool pressed,uint32_t p1,uint32_t p2,int result,const char *name,int64_t timestamp){
+ if(!atomic_get(&trace_enabled))return;
+ struct corne_trace_row row={.v={(int32_t)timestamp,(int32_t)((kind&15u)|((unsigned)pressed<<4)|((pos&0xffffu)<<5)|((layer&63u)<<21)),(int32_t)p1,(int32_t)p2,result}};
+ if(name)for(unsigned i=0;i<CORNE_TRACE_NAME-1u&&name[i];i++)row.name[i]=name[i];
+ k_spinlock_key_t k=k_spin_lock(&trace_lock);
+ if(trace_live_locked())corne_trace_push(&trace_ring,row);
+ k_spin_unlock(&trace_lock,k);
+}
+void corne_trace_control(unsigned mode){
+ k_spinlock_key_t k=k_spin_lock(&trace_lock);
+ if(mode==2){trace_ring.head=trace_ring.count=trace_ring.dropped=0;}
+ else {atomic_set(&trace_enabled,mode==1);trace_until=mode==1?k_uptime_get()+15000:0;}
+ k_spin_unlock(&trace_lock,k);
+}
+unsigned corne_trace_read(int32_t *v,uint8_t *names,uint32_t *remaining,uint32_t *dropped){
+ k_spinlock_key_t k=k_spin_lock(&trace_lock);
+ (void)trace_live_locked();
+ unsigned n=corne_trace_pop(&trace_ring,v,names);
+ *remaining=trace_ring.count;*dropped=trace_ring.dropped;
+ k_spin_unlock(&trace_lock,k);return n;
+}

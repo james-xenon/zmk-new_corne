@@ -281,6 +281,8 @@ static int hold_tap_parameter_metadata''')
     extend_tapdance_plan(base,role,edits)
     from install_v30_events import extend_event_plan
     extend_event_plan(base,role,edits)
+    from install_v35_trace import extend_trace_plan
+    extend_trace_plan(base,role,edits)
     put(cmake,cm)
     return edits,info
 

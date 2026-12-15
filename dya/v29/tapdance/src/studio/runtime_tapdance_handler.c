@@ -64,6 +64,8 @@ static int set_state(cormoran_runtime_tapdance_Response *resp, uint32_t index) {
     state->config.has_double_binding = true;
     state->config.has_triple_binding = true;
     state->config.interval_override_ms = config.interval_override_ms;
+    state->config.first_interval_ms = config.first_interval_ms;
+    state->config.second_interval_ms = config.second_interval_ms;
     encode_binding(&state->config.single_binding, &config.single_binding);
     encode_binding(&state->config.double_binding, &config.double_binding);
     encode_binding(&state->config.triple_binding, &config.triple_binding);
@@ -82,6 +84,7 @@ static void set_global(cormoran_runtime_tapdance_Response *resp) {
     global->has_unsaved_changes = zmk_runtime_tapdance_has_unsaved_changes();
     global->api_version = 2;
     global->supports_entry_intervals = true;
+    global->supports_stage_intervals = true;
 }
 
 struct list_context {
@@ -194,7 +197,7 @@ static bool dispatch_request(const zmk_custom_CallRequest *raw_request,
             set_error(resp, -EACCES, "Unlock Studio to edit the interval");
             return true;
         }
-        rc = zmk_runtime_tapdance_set_entry_interval(index,
+        rc = zmk_runtime_tapdance_set_stage_interval(index,req.request_type.set_entry_interval.stage,
                  req.request_type.set_entry_interval.interval_ms,
                  req.request_type.set_entry_interval.persist);
         return_state = true;

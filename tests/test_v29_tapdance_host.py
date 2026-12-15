@@ -42,7 +42,7 @@ class TapDanceTests(unittest.TestCase):
  def test_actual_codec_and_setter(self):
   text=(SRC/'src/runtime_tapdance/runtime_tapdance.c').read_text()
   codec=text[text.index('static int decode_entry('):text.index('static int read_raw(')]
-  setter=text[text.index('int zmk_runtime_tapdance_set_entry_interval('):text.index('static int migrate_legacy_config(')]
+  setter=text[text.index('int zmk_runtime_tapdance_set_stage_interval('):text.index('static int migrate_legacy_config(')]
   harness=r"""
 #include <stdint.h>
 #include <stdbool.h>
@@ -56,7 +56,7 @@ class TapDanceTests(unittest.TestCase):
 struct zmk_custom_setting_behavior_value{uint32_t behavior_id,param1,param2;};
 struct zmk_runtime_tapdance_config{
  struct zmk_custom_setting_behavior_value single_binding,double_binding,triple_binding;
- uint16_t interval_override_ms;
+ uint16_t interval_override_ms,first_interval_ms,second_interval_ms;
 };
 struct zmk_custom_setting_value {int type; size_t size; uint8_t bytes_value[64];};
 struct zmk_custom_setting {struct zmk_custom_setting_value value;};
@@ -67,7 +67,7 @@ static void sys_put_le16(uint16_t n,uint8_t*p){p[0]=(uint8_t)n;p[1]=(uint8_t)(n>
 static int zmk_custom_setting_read_into(const struct zmk_custom_setting*e,uint8_t*p,size_t n,size_t*size,void*unused){
  (void)unused;*size=e->value.size;if(*size>n)return -EMSGSIZE;memcpy(p,e->value.bytes_value,*size);return 0;
 }
-static int validate(const struct zmk_runtime_tapdance_config*c){return c->interval_override_ms<=2000?0:-EINVAL;}
+static int validate(const struct zmk_runtime_tapdance_config*c){return c->interval_override_ms<=2000&&c->first_interval_ms<=2000&&c->second_interval_ms<=2000?0:-EINVAL;}
 """
   helpers=r"""
 #define K_FOREVER 0
@@ -108,6 +108,17 @@ int main(void){
  assert(decode_entry(&bad,&out,0,0)==-EINVAL);
  bad=entries[0];bad.value.bytes_value[62]=0;bad.value.bytes_value[63]=0;
  assert(decode_entry(&bad,&out,0,0)==-EINVAL);
+ assert(!zmk_runtime_tapdance_set_stage_interval(0,1,175,true));
+ assert(!zmk_runtime_tapdance_set_stage_interval(0,2,420,true));
+ assert(entries[0].value.size==64 && entries[0].value.bytes_value[0]==6);
+ assert(!read_raw(0,&out)&&out.interval_override_ms==2000&&out.first_interval_ms==175&&out.second_interval_ms==420);
+ assert(out.single_binding.behavior_id==1&&out.double_binding.behavior_id==1&&out.triple_binding.behavior_id==1);
+ assert(out.single_binding.param1==4&&out.double_binding.param1==5&&out.triple_binding.param1==6);
+ assert(!read_raw(1,&out)&&out.first_interval_ms==0&&out.second_interval_ms==0);
+ assert(zmk_runtime_tapdance_set_stage_interval(0,3,100,true)==-EINVAL);
+ assert(zmk_runtime_tapdance_set_stage_interval(0,1,2001,true)==-EINVAL);
+ assert(!zmk_runtime_tapdance_set_stage_interval(0,1,0,true));
+ assert(!zmk_runtime_tapdance_set_stage_interval(0,2,0,true));
  assert(!zmk_runtime_tapdance_set_entry_interval(0,0,true));
  assert(entries[0].value.size==old.value.size);
  assert(!memcmp(entries[0].value.bytes_value,old.value.bytes_value,old.value.size));

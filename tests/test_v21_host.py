@@ -279,6 +279,21 @@ int main(void) {
     assert(!corne_v21_diag_get(2,v) && v[0]==0 && v[1]==0 && !v[2] && v[4]==0);
     assert(corne_v21_diag_get(64,v)==-ERANGE);
     assert((CORNE_V21_MONITOR_TAG & CORNE_V21_RGB_MASK)!=CORNE_V21_RGB_TAG);
+    uint8_t names[96];int32_t batch[15];uint32_t remaining,dropped;
+    corne_trace_control(2);
+    corne_trace_note(0,2,0,true,0,0,0,"off",now);
+    assert(corne_trace_read(batch,names,&remaining,&dropped)==0);
+    corne_trace_control(1);
+    for(unsigned i=0;i<70;i++)corne_trace_note(1,i,3,true,10,20,-1,"test",now+i);
+    assert(corne_trace_read(batch,names,&remaining,&dropped)==3&&remaining==61&&dropped==6);
+    assert(((batch[1]>>5)&65535)==6&&batch[2]==10&&batch[3]==20&&batch[4]==-1&&names[0]=='t');
+    corne_trace_control(2);now+=15000;
+    corne_trace_note(0,2,0,true,0,0,0,"expired",now);
+    assert(corne_trace_read(batch,names,&remaining,&dropped)==0&&dropped==0);
+    corne_trace_control(1);corne_trace_note(0,2,0,false,0,0,0,0,now);
+    corne_trace_control(0);corne_trace_note(0,2,0,true,0,0,0,0,now);
+    assert(corne_trace_read(batch,names,&remaining,&dropped)==1&&remaining==0);
+    puts("V35 trace: disabled boot, bounded FIFO, overflow, lease expiry, stop OK");
     puts("Monitor: OFF boot, renew, expiry, idle, sleep, continuous, stop; diagnostic lease and counters OK");
     return 0;
 }
@@ -290,6 +305,7 @@ def run_monitor_c():
                      'zmk/event_manager.h','zmk/events/activity_state_changed.h'):
             q=p/name;q.parent.mkdir(parents=True,exist_ok=True);q.write_text('#include "stub.h"\n')
         (p/'corne_v21_monitor_policy.h').write_bytes((SRC/'monitor_policy.h').read_bytes())
+        (p/'corne_trace.h').write_bytes((ROOT/'dya/v35/trace.h').read_bytes())
         (p/'test.c').write_text(MONITOR_TEST)
         subprocess.run(['cc','-std=c11','-O2','-I',str(p),'-I',str(SRC),str(p/'test.c'),'-o',str(p/'test')],check=True)
         subprocess.run([str(p/'test')],check=True)

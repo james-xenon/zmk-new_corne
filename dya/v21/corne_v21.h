@@ -84,3 +84,8 @@ void corne_v21_diag_event(uint32_t position,bool pressed);
 void corne_v21_diag_capture(bool enable,bool clear);
 int corne_v21_diag_get(unsigned position,int32_t *out);
 int corne_v21_host_power(bool write,int32_t requested,int32_t *actual);
+
+
+void corne_trace_note(unsigned kind,uint32_t pos,unsigned layer,bool pressed,uint32_t p1,uint32_t p2,int result,const char *name,int64_t timestamp);
+void corne_trace_control(unsigned mode);
+unsigned corne_trace_read(int32_t *v,uint8_t *names,uint32_t *remaining,uint32_t *dropped);

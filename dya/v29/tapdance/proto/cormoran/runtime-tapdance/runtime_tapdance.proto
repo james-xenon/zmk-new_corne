@@ -11,6 +11,8 @@ message Config {
     Binding double_binding = 4;
     Binding triple_binding = 5;
     uint32 interval_override_ms = 6; // 0 inherits global interval.
+    uint32 first_interval_ms = 7; // 0 inherits the entry interval.
+    uint32 second_interval_ms = 8;
 }
 message GetRequest { uint32 index = 1; }
 message SetRequest {
@@ -50,6 +52,7 @@ message SetEntryIntervalRequest {
     uint32 index = 1;
     uint32 interval_ms = 2; // 0 inherits, 1..2000 is explicit.
     bool persist = 3;
+    uint32 stage = 4; // 0 entry, 1 after first tap, 2 after second tap.
 }
 message Request {
     oneof request_type {
@@ -95,6 +98,7 @@ message GlobalResponse {
     bool has_unsaved_changes = 7;
     uint32 api_version = 8;
     bool supports_entry_intervals = 9;
+    bool supports_stage_intervals = 10;
 }
 message StatusResponse { uint32 affected_count = 1; }
 message ErrorResponse {

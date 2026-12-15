@@ -14,6 +14,7 @@ struct zmk_runtime_tapdance_config {
     struct zmk_custom_setting_behavior_value double_binding;
     struct zmk_custom_setting_behavior_value triple_binding;
     uint16_t interval_override_ms; /* 0 inherits global interval. */
+    uint16_t first_interval_ms,second_interval_ms; /* 0 inherits entry interval. */
 };
 int zmk_runtime_tapdance_read(uint32_t index, struct zmk_runtime_tapdance_config *config);
 int zmk_runtime_tapdance_write(uint32_t index, const struct zmk_runtime_tapdance_config *config,
@@ -38,6 +39,7 @@ int zmk_runtime_tapdance_discard(uint32_t *affected_count);
 uint32_t zmk_runtime_tapdance_timeout_ms(void);
 int zmk_runtime_tapdance_set_timeout_ms(uint32_t value, bool persist);
 int zmk_runtime_tapdance_set_entry_interval(uint32_t index, uint32_t value, bool persist);
+int zmk_runtime_tapdance_set_stage_interval(uint32_t index,uint32_t stage,uint32_t value,bool persist);
 uint32_t zmk_runtime_tapdance_max_count(void);
 bool zmk_runtime_tapdance_is_behavior(const char *name);
 #if !IS_ENABLED(CONFIG_ZMK_SPLIT) || IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)

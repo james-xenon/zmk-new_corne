@@ -72,6 +72,20 @@ static inline uint16_t corne_column_slew(uint16_t current,unsigned target,unsign
  if(d>step)d=step;else if(d< -step)d= -step;
  return current+d;
 }
+
+/* V35: each address follows its own target. A proportional step makes
+ * rise/fall duration meaningful even at low RGB brightness. The parameter
+ * is the approximate settling time (95%), not a full-scale 255 ramp.
+ * No float, heap or blocking; a 25 ms frame is the minimum transition. */
+static inline uint16_t corne_column_envelope(uint16_t current,unsigned target,unsigned rise,unsigned fall){
+ int desired=(int)target*256,delta=desired-(int)current;
+ unsigned ms=delta>=0?rise:fall;
+ unsigned distance=delta>=0?(unsigned)delta:(unsigned)-delta;
+ if(ms<=25u||distance<=128u)return (uint16_t)desired;
+ unsigned step=(distance*75u+ms+49u)/(ms+50u);
+ if(step>=distance)return (uint16_t)desired;
+ return (uint16_t)((int)current+(delta>=0?(int)step:-(int)step));
+}
 static inline unsigned corne_column_phase_step(unsigned speed){
  static const uint16_t steps[]={96,160,256,416,640};
  return steps[speed>=1&&speed<=5?speed-1:2];

@@ -197,6 +197,7 @@ static int reset_scope_impl(corne_v21_Response *r,unsigned mask,bool peer) {
         rc=corne_v21_watchdog_configure(0);
         if (rc) goto end;
         corne_v21_diag_capture(false,true);
+        corne_trace_control(0);corne_trace_control(2);
         corne_raw_capture(2);
         if(peer){rc=raw_peer(2);if(rc)goto end;}
         if(peer)rc=monitor_peer(0);
@@ -471,7 +472,7 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
         r->status=corne_recovery_resume();break;
     case 39: // Additional operation revision and persistence schema.
         r->values_count=6;r->values[0]=CORNE_SERVICE_SCHEMA;r->values[1]=CORNE_V22_REVISION;
-        r->values[2]=CORNE_QUEUE_MIN;r->values[3]=CORNE_QUEUE_MAX;r->values[4]=CORNE_LATENCY_MAX;r->values[5]=8u|16u|32u|64u|256u|512u|1024u;break; /* V27 split messages + V28.2 layer flash routes */
+        r->values[2]=CORNE_QUEUE_MIN;r->values[3]=CORNE_QUEUE_MAX;r->values[4]=CORNE_LATENCY_MAX;r->values[5]=8u|16u|32u|64u|256u|512u|1024u|2048u;break; /* V27 split messages + V28.2 layer flash routes */
     case 40: // On-demand central resources; no permanent monitor.
         if(q.offset>1||q.index>4){r->status=-EINVAL;break;}
         r->values_count=4;
@@ -590,6 +591,16 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
         if(q.offset!=2)r->status=corne_columns_set(q.index,q.values);
         if(!r->status&&q.offset)r->status=corne_peer_command(CORNE_CONTROL_COLUMNS,q.index,q.values,0);
         break;
+    case 67: /* Trace lease: stop, renew, clear. */
+        if(q.index>2||q.offset||q.values_count){r->status=-EINVAL;break;}
+        if(q.index==1&&(corne_activity_sleep_transition()||corne_recovery_pending())){r->status=-EBUSY;break;}
+        corne_trace_control(q.index);break;
+    case 68: { /* Up to 3 actual firmware records, bounded, destructive read. */
+        if(q.index||q.offset||q.values_count){r->status=-EINVAL;break;}
+        uint32_t remaining=0,dropped=0;
+        unsigned n=corne_trace_read(r->values,r->data.bytes,&remaining,&dropped);
+        r->values_count=5u*n;r->data.size=32u*n;r->offset=remaining;r->total=dropped;break;
+    }
     default: r->status=-ENOTSUP; break;
     }
     return true;

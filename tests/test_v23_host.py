@@ -100,8 +100,8 @@ class TestV23(unittest.TestCase):
             self.assertTrue(r["legacy_uf2_compatible"])
             self.assertEqual(r["method"],"UF2")
             self.assertFalse(r["hardware_tested"])
-            self.assertEqual(set(f.name for f in out.iterdir()),
-                             {target+".uf2",target+"_flash_report.json"})
+            self.assertEqual(set(f.relative_to(out).as_posix() for f in out.rglob("*") if f.is_file()),
+                             {("Recovery/" if target.startswith("settings_reset") else "")+target+".uf2","Reports/"+target+"_flash_report.json"})
             self.assertTrue((audit/"stock_display/final-linker.map").is_file())
 
     def test_release_budget(self):
@@ -178,7 +178,7 @@ int main(void){{return 0;}}
 
     def test_workflow(self):
         wf=yaml.safe_load((ROOT/".github/workflows/build.yml").read_text())
-        self.assertEqual(wf["name"],"Build Corne V34")
+        self.assertEqual(wf["name"],"Build Corne V35")
         steps=wf["jobs"]["build"]["steps"]
         names=[x["name"] for x in steps]
         self.assertIn("Verify original nice_view hardware and direct renderer",names)
