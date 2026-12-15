@@ -202,7 +202,9 @@ def verify(base,central,extended=False):
         if extended and path==base/"zmk-ws2812-driver/src/widget.c":
             from install_v21_extended import extend_widget
             from install_v22 import flash_widget
-            data=flash_widget(extend_widget(data.decode())).encode()
+            from install_v28_2 import patch_widget
+            data=patch_widget(flash_widget(extend_widget(data.decode())),
+                              "left" if central else "right").encode()
         require(path.is_file() and path.read_bytes()==data,
                 "V20 integrated power source mismatch: "+str(path))
     print("V20 integrated activity, widget and runtime limits verified; no second source rewrite")
@@ -227,8 +229,8 @@ def version_header(revision):
     # The existing protobuf fields each hold 40 bytes. Do not change the
     # protocol, settings schema, or transmit any additional RPC message.
     return ('#pragma once\n'
-            '#define CORNE_CONFIG_VERSION "Corne V28.3 '+revision[:12]+'"\n'
-            '#define CORNE_MODULE_VERSION "Corne V28.3"\n').encode("ascii")
+            '#define CORNE_CONFIG_VERSION "Corne V29 '+revision[:12]+'"\n'
+            '#define CORNE_MODULE_VERSION "Corne V29"\n').encode("ascii")
 
 def install(base,audit,central,compatibility_plan=None,revision=None):
     inventory()

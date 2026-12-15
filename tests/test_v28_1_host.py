@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host checks for the V28.3 32-layer Studio reservation."""
+"""Host checks for the V29 32-layer Studio reservation."""
 from pathlib import Path
 import re
 import unittest
@@ -32,15 +32,15 @@ class V28_1LayerReservationTests(unittest.TestCase):
 
     def test_firmware_identity_and_release_budget_are_preserved(self):
         installer = (ROOT / "scripts/install_v18.py").read_text(encoding="utf-8")
-        self.assertIn('CORNE_CONFIG_VERSION "Corne V28.3 ', installer)
-        self.assertIn('CORNE_MODULE_VERSION "Corne V28.3"', installer)
+        self.assertIn('CORNE_CONFIG_VERSION "Corne V29 ', installer)
+        self.assertIn('CORNE_MODULE_VERSION "Corne V29"', installer)
         package = (ROOT / "scripts/package_v23.py").read_text(encoding="utf-8")
         self.assertIn("RELEASE_BUDGET = 500 * 1024", package)
-        self.assertIn("V28.3 exceeds the 500 KiB release budget.", package)
+        self.assertIn("V29 exceeds the 500 KiB release budget.", package)
 
     def test_ci_runs_this_suite(self):
         workflow = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
-        self.assertIn("name: Build Corne V28.3", workflow)
+        self.assertIn("name: Build Corne V29", workflow)
         self.assertIn("tests/test_v28_1_host.py", workflow)
 
 if __name__ == "__main__":

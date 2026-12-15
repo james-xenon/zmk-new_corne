@@ -206,18 +206,22 @@ def test_post_build_verifier():
             widget.write_bytes(v21)
             reject(role,True,widget)
             widget.write_bytes(v22)
+            reject(role,True,widget)
+            from install_v28_2 import patch_widget
+            final=patch_widget(v22.decode(),"left" if role else "right").encode()
+            widget.write_bytes(final)
             install.verify(base,role,True)
             reject(role,False,widget)
-            widget.write_bytes(v22+b'\n/* Unexpected source change */\n')
+            widget.write_bytes(final+b'\n/* Unexpected source change */\n')
             reject(role,True,widget)
-            widget.write_bytes(v22)
+            widget.write_bytes(final)
             for other,data in power.items():
                 if other==widget:continue
                 other.write_bytes(data+b'\n/* Unexpected source change */\n')
                 reject(role,True,other)
                 other.write_bytes(data)
             install.verify(base,role,True)
-            assert widget.read_bytes()==v22
+            assert widget.read_bytes()==final
         widget.unlink()
         reject(True,True,widget)
     print('Post-build verifier: correct V22 accepted, V20/V21, damaged and missing sources rejected for both roles')
