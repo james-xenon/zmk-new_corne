@@ -15,7 +15,7 @@ P=src('dya/v21/v22/flash_profiles.inc')
 RGB=src('dya/v21/corne_v21.h')
 RGB=RGB[RGB.index('static inline bool corne_rgb_valid'):RGB.index('unsigned corne_ht_count')]
 VALID=P[P.index('bool corne_flash_valid'):P.index('static void flash_defaults')]
-WIRE=src('dya/v21/v22/control_wire.h')
+WIRE=src('dya/v34/columns.h')+src('dya/v21/v22/control_wire.h')
 MSG=src('dya/v21/v22/message_wire.h')
 CLIENT=src('dya/v21/v22/message_client.inc')
 WIRE_STUB=r"""
@@ -46,7 +46,15 @@ int main(void){
     assert(corne_control_encode(p,CORNE_CONTROL_FLASH,6,low,0)==-ERANGE);
     low[1]=15;low[3]=3600001;
     assert(corne_control_encode(p,CORNE_CONTROL_FLASH,6,low,0)==-ERANGE);
-    int32_t rgb[]={1,36,360,100,100,5,100};
+    for(unsigned k=0;k<CORNE_COL_KEYS;k++){
+        int32_t v[3];corne_columns_default(k,v);
+        assert(!corne_control_encode(p,CORNE_CONTROL_COLUMNS,k,v,0));
+        assert(!corne_control_decode(p,&r)&&r.profile==k&&!memcmp(r.v,v,3*sizeof(int32_t)));
+    }
+    int32_t fade[]={2000,0,0};assert(!corne_control_encode(p,CORNE_CONTROL_COLUMNS,39,fade,0));
+    assert(!corne_control_decode(p,&r)&&r.v[0]==2000);
+    fade[0]=2001;assert(corne_control_encode(p,CORNE_CONTROL_COLUMNS,39,fade,0)==-ERANGE);
+    int32_t rgb[]={1,39,360,100,100,5,100};
     assert(!corne_control_encode(p,CORNE_CONTROL_RGB,0,rgb,0)&&!corne_control_decode(p,&r));
     assert(!memcmp(rgb,r.v,sizeof rgb));
     rgb[2]=65536;assert(corne_control_encode(p,CORNE_CONTROL_RGB,0,rgb,0)==-ERANGE);

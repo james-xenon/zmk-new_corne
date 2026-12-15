@@ -20,7 +20,7 @@ EXPECTED = {
     "patches/activity_v8.c": "240aca8fdc16ec51d04fb5d161c11d2c0a090e5e057072401b7c03a1428f9fd5",
     "patches/behavior_ws2812_activity_sync_v8.c": "2e3d7ffe90aa93e02d0b67dc5acd78aef3f0397768ec265cc0f518b7c977f29c",
     "patches/ws2812_widget.c": "362e52ee42cab35ff48a71c3bbccaf4a0272d238f5b4df9a47504272496f912b",
-    "patches/rgb_underglow.c": "ba15b648f7c24d8a5a8886beca49a111cd225931ebd8ead21cc23b25b9dadef9",
+    "patches/rgb_underglow.c": "249cbed329853cbd82831b2176eafc36ae45cd5e7ee08aa596f6a0980a2c5b36",
     "dya/v18/corne_v18_activity.inc": "0201ad0c119cb55d4c9c17c79f83bcd460f577c3bb5374e1a1cf9d7de2e283e6",
     "dya/v18/corne_v18_limits.h": "1adc5e68d84db7e97e8d2d3820174ef86283c698395388ec1e1ab24298550406",
 }
@@ -109,8 +109,8 @@ def installer_checks():
         else:
             raise AssertionError("Missing activity source accepted")
     assert install.version_header(REVISION)==(
-        b'#pragma once\n#define CORNE_CONFIG_VERSION "Corne V33 0123456789ab"\n'
-        b'#define CORNE_MODULE_VERSION "Corne V33"\n')
+        b'#pragma once\n#define CORNE_CONFIG_VERSION "Corne V34 0123456789ab"\n'
+        b'#define CORNE_MODULE_VERSION "Corne V34"\n')
     for value in (None,"","not-a-commit","1"*39,"f"*41,'a"*40'):
         try: install.version_header(value)
         except RuntimeError: pass
@@ -171,7 +171,7 @@ def container_revision_checks():
 
 def workflow_checks():
     workflow=yaml.safe_load((ROOT/".github/workflows/build.yml").read_text())
-    assert workflow["name"]=="Build Corne V33"
+    assert workflow["name"]=="Build Corne V34"
     steps=workflow["jobs"]["build"]["steps"]
     by_name={s["name"]:s for s in steps}
     restore=by_name["Cache west modules"]

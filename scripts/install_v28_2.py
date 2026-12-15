@@ -42,7 +42,9 @@ static bool persistent_slot_active(""")
     from install_v31_lighting import patch_caps_widget
     s=patch_caps_widget(s)
     from install_v33_diag import patch_diag_widget
-    return patch_diag_widget(s)
+    s=patch_diag_widget(s)
+    from install_v34_columns import patch_columns_widget
+    return patch_columns_widget(s)
 def patch_behavior(s):
     s=once(s,'#include <zmk_ws2812_widget/widget.h>',
            '#include <zmk_ws2812_widget/widget.h>\n'
@@ -92,8 +94,12 @@ def extend_layer_flash_plan(base,role,edits):
     for name in ('caps_columns.h','caps_columns.inc'):
         target=module/('corne_'+name)
         if target.exists() or target in edits:raise RuntimeError('V31 existing file: '+str(target))
-        put(target,(ROOT/'dya/v32'/name.replace('caps_columns','caps_pixels')).read_bytes())
+        put(target,(ROOT/'dya/v34'/name.replace('caps_columns','caps_pixels')).read_bytes())
     for name in ('diag_patterns.h','diag_patterns.inc'):
         target=module/('corne_'+name)
         if target.exists() or target in edits:raise RuntimeError('V33 existing file: '+str(target))
         put(target,(ROOT/'dya/v33'/name).read_bytes())
+    for name in ('columns.h','columns.inc'):
+        target=module/('corne_'+name)
+        if target.exists() or target in edits:raise RuntimeError('V34 existing file: '+str(target))
+        put(target,(ROOT/'dya/v34'/name).read_bytes())

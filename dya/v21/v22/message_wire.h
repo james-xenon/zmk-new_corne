@@ -10,14 +10,14 @@
 #define CORNE_MSG_FLASH_PAGE 75u
 #define CORNE_MSG_LAST_PAGE (CORNE_MSG_FLASH_PAGE + CORNE_FLASH_PROFILES - 1u)
 static inline bool corne_msg_page_valid(unsigned page){
-    return page==146u||page<=13||(page>=16&&page<=CORNE_MSG_LAST_PAGE&&page!=59);
+    return (page>=146u&&page<=218u)||page<=13||(page>=16&&page<=CORNE_MSG_LAST_PAGE&&page!=59);
 }
 /* The last two bytes of every existing control record are reserved zero.
  * Reuse them for a nonzero sequence number. No reset command on this lane. */
 static inline int corne_msg_request(uint8_t *out,const uint8_t *packet,unsigned page,uint16_t seq){
     if(!seq)return -EINVAL;
     if(packet){
-        if(packet[0]!=0xc4||packet[1]<=CORNE_CONTROL_RESET||packet[1]>CORNE_CONTROL_POLICY||
+        if(packet[0]!=0xc4||packet[1]<=CORNE_CONTROL_RESET||packet[1]>CORNE_CONTROL_COLUMNS||
            packet[18]||packet[19])return -EINVAL;
         memcpy(out,packet,20);
     }else{

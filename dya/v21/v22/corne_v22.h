@@ -32,6 +32,7 @@ bool corne_flash_valid(unsigned profile,const int32_t *v);
 #define CORNE_CONTROL_RGB 4u
 #define CORNE_CONTROL_STYLE 5u
 #define CORNE_CONTROL_POLICY 6u
+#define CORNE_CONTROL_COLUMNS 7u
 int corne_config_stamp(int32_t *v);
 int corne_cache_stamp(int32_t *v);
 #define CORNE_CONTROL_SIZE 20u

@@ -51,17 +51,12 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #define SAT_MAX 100
 #define BRT_MAX 100
 
-/* Eyelash Corne wiring used by this configuration:
- * 21 physical LEDs = 3 rows x 7 logical column positions.
- * Pixel indices 0/7/14 are logical column 0, 1/8/15 are column 1, etc.
- * V31 normalizes every RGB effect to these seven logical columns.
- */
-#define EYELASH_LOGICAL_COLUMNS 7
-
+/* V34: hardware test confirms six independently visible addresses.
+ * Keep the 21-slot transfer capacity for the raw developer diagnostic. */
+#define EYELASH_LOGICAL_COLUMNS 6
 BUILD_ASSERT(CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN <= CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX,
-             "ERROR: RGB underglow maximum brightness is less than minimum brightness");
-BUILD_ASSERT((STRIP_NUM_PIXELS % EYELASH_LOGICAL_COLUMNS) == 0,
-             "RGB16 effects expect the Eyelash LED count to be divisible by 7");
+             "Invalid RGB brightness range");
+BUILD_ASSERT(STRIP_NUM_PIXELS >= EYELASH_LOGICAL_COLUMNS,"Need six LED addresses");
 
 enum rgb_underglow_effect {
     /* Existing IDs 0..15 stay stable for saved-settings compatibility. */
@@ -104,6 +99,9 @@ enum rgb_underglow_effect {
     UNDERGLOW_EFFECT_SHIMMER,
     UNDERGLOW_EFFECT_NORTHERN_LIGHTS,
     UNDERGLOW_EFFECT_COLUMN_PULSE,
+    UNDERGLOW_EFFECT_CHECKER_SWITCH,
+    UNDERGLOW_EFFECT_STEP_CHASE,
+    UNDERGLOW_EFFECT_SIGNAL_PAIRS,
     UNDERGLOW_EFFECT_NUMBER
 };
 
@@ -112,45 +110,7 @@ enum rgb_underglow_effect {
  * This keeps old saved effect IDs valid while making RGB_EFF/RGB_EFR feel
  * logically grouped: base/color -> ambient -> motion -> particles/themes.
  */
-static const uint8_t eyelash_effect_cycle_order[] = {
-    UNDERGLOW_EFFECT_BREATHE,
-    UNDERGLOW_EFFECT_SPECTRUM,
-    UNDERGLOW_EFFECT_SWIRL,
-    UNDERGLOW_EFFECT_RAINBOW_WAVE,
-    UNDERGLOW_EFFECT_MOVING_GRADIENT,
-    UNDERGLOW_EFFECT_PASTEL_FLOW,
-    UNDERGLOW_EFFECT_AURORA,
-    UNDERGLOW_EFFECT_OCEAN,
-    UNDERGLOW_EFFECT_SUNSET,
-    UNDERGLOW_EFFECT_FOREST,
-    UNDERGLOW_EFFECT_LAVA,
-    UNDERGLOW_EFFECT_PLASMA,
-    UNDERGLOW_EFFECT_PULSE_WAVE,
-    UNDERGLOW_EFFECT_SHIMMER,
-    UNDERGLOW_EFFECT_COLUMN_PULSE,
-    UNDERGLOW_EFFECT_SCANNER,
-    UNDERGLOW_EFFECT_DUAL_SCANNER,
-    UNDERGLOW_EFFECT_CENTER_OUT,
-    UNDERGLOW_EFFECT_CENTER_GLOW,
-    UNDERGLOW_EFFECT_EDGE_IN,
-    UNDERGLOW_EFFECT_RIPPLE,
-    UNDERGLOW_EFFECT_METEOR,
-    UNDERGLOW_EFFECT_COMET,
-    UNDERGLOW_EFFECT_DUAL_COMET,
-    UNDERGLOW_EFFECT_ALTERNATING,
-    UNDERGLOW_EFFECT_MATRIX,
-    UNDERGLOW_EFFECT_SOFT_RAIN,
-    UNDERGLOW_EFFECT_SPARKLE,
-    UNDERGLOW_EFFECT_TWINKLE,
-    UNDERGLOW_EFFECT_FIREFLIES,
-    UNDERGLOW_EFFECT_FIRE,
-    UNDERGLOW_EFFECT_CANDLE,
-    UNDERGLOW_EFFECT_EMBERS,
-    UNDERGLOW_EFFECT_GALAXY,
-    UNDERGLOW_EFFECT_NORTHERN_LIGHTS,
-    UNDERGLOW_EFFECT_SOLID,
-    UNDERGLOW_EFFECT_COLUMN_RAINBOW,
-};
+static const uint8_t eyelash_effect_cycle_order[] = {0,4,10,26,1,2,16,12,17,18,20,21,33,35,3,5,6,7,8,9,11,22,23,24,25,27,32,36,13,14,19,28,29,30,31,34,15,37,38,39};
 
 struct rgb_underglow_state {
     struct zmk_led_hsb color;
@@ -164,15 +124,8 @@ static const struct device *led_strip;
 
 static struct led_rgb pixels[STRIP_NUM_PIXELS];
 
-/*
- * The effect functions render into pixels[] (target frame). The strip itself
- * is driven from smoothed_pixels[]. This single temporal low-pass layer makes
- * every effect transition gradual, including effect changes and deterministic
- * random effects, without changing the persisted rgb_underglow_state layout.
- *
- * 4 = softer/slower transitions, 3 = faster, 5 = very soft.
- */
-#define EYELASH_RGB_SMOOTH_DIVISOR 4
+/* Target frame, Q8.8 channel slew, then wire RGB. Rise/fall are
+ * selected independently for each effect; the persisted RGB state is unchanged. */
 static struct led_rgb smoothed_pixels[STRIP_NUM_PIXELS];
 static bool smoothed_pixels_initialized;
 /* CORNE_RGB_BLACK_IDLE_V3: only cache successful normal-renderer frames.
@@ -215,165 +168,85 @@ uint32_t corne_ext_power_generation(const struct device *dev);
 int corne_ext_power_set_rgb(const struct device *dev, bool on);
 #endif
 
-static struct zmk_led_hsb hsb_scale_min_max(struct zmk_led_hsb hsb) {
-    hsb.b = CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN +
-            (CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX - CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN) * hsb.b / BRT_MAX;
-    return hsb;
+#define CORNE_COLUMN_COUNT 6u
+#define CORNE_COLUMN_EFFECTS 40u
+static inline int cc_divi(int a,int b){return a / b;}
+static inline int cc_absint(int a){return a<0?-a:a;}
+static inline int cc_maxint(int a,int b){return a>b?a:b;}
+static inline int cc_clamp(int a,int lo,int hi){return a<lo?lo:a>hi?hi:a;}
+static inline int cc_modint(int a,int b){return ((a%b)+b)%b;}
+static inline int cc_triangle(int p){p=cc_modint(p,65536); return cc_divi((p<32768?p:65536-p)*1000,32768);}
+static inline int cc_ease(int x){x=cc_clamp(x,0,1000); return cc_divi(x*x*(3000-2*x),1000000);}
+static inline int cc_wave(int p){return cc_ease(cc_triangle(p));}
+static inline int cc_peak(int x,int center,int width){return cc_ease(cc_clamp(1000-cc_divi(cc_absint(x-center)*1000,width),0,1000));}
+static inline int cc_hashint(int n,int c,int seed){int x=cc_modint(n*173+c*337+seed*911,8191); return cc_modint(x*x+193*x+17,1001);}
+static inline int cc_noise(int p,int c,int seed){p=cc_modint(p,65536); int n=cc_divi(p,8192); int f=cc_ease(cc_divi((p%8192)*1000,8192)); int a=cc_hashint(n,c,seed); int b=cc_hashint((n+1)%8,c,seed); return cc_divi(a*(1000-f)+b*f,1000);}
+static inline int cc_trail(int c,int p,int offset,int width){int d=cc_modint(p+offset-c*10923,65536); return d>=width?0:cc_ease(1000-cc_divi(d*1000,width));}
+static inline int cc_hsv(int h,int s,int b){h=cc_modint(h,360); s=cc_clamp(s,0,100); b=cc_clamp(b,0,100); int v=cc_divi(b*255+50,100); int chroma=cc_divi(v*s+50,100); int x=cc_divi(chroma*(60-cc_absint(h%120-60))+30,60); int m=v-chroma; int r=0; int g=0; int blue=0; int sector=cc_divi(h,60); if(sector==0){r=chroma;g=x;}else if(sector==1){r=x;g=chroma;}else if(sector==2){g=chroma;blue=x;}else if(sector==3){g=x;blue=chroma;}else if(sector==4){r=x;blue=chroma;}else{r=chroma;blue=x;} return ((r+m)<<16)|((g+m)<<8)|(blue+m);}
+static inline int cc_paint(int h,int s,int b,int level){int rgb=cc_hsv(h,s,100); int scale=cc_clamp(b,0,100)*cc_clamp(level,0,1000);
+ return (cc_divi(((rgb>>16)&255)*scale+50000,100000)<<16)|
+        (cc_divi(((rgb>>8)&255)*scale+50000,100000)<<8)|
+        cc_divi((rgb&255)*scale+50000,100000);}
+static inline uint32_t corne_column_color(unsigned effect,int h,int s,int b,int p,int c){
+ switch(effect){
+ case 0: return cc_hsv(h,s,b);
+ case 1: return cc_paint(h,s,b,80+cc_divi(920*cc_wave(p),1000));
+ case 2: return cc_hsv(h+cc_divi(360*p,65536),s,b);
+ case 3: return cc_hsv(h+60*c+cc_divi(360*p,65536),s,b);
+ case 4: return cc_hsv(h+60*c,s,b);
+ case 5: return cc_paint(h+cc_divi(360*p,65536)+c*45,s,b,250+cc_divi(750*cc_wave(p-c*10923),1000));
+ case 6: return cc_paint(h,s,b,100+cc_divi(900*cc_peak(c*1000,cc_divi(5000*cc_triangle(p),1000),1700),1000));
+ case 7: return cc_paint(h,s,b,70+cc_divi(930*cc_peak(cc_absint(2*c-5)*500,cc_divi(6000*p,65536)-1750,1450),1000));
+ case 8: return cc_paint(h,s,b,cc_divi(1000*cc_trail(c,p,4000,28000),1000));
+ case 9: return cc_paint(h,s,b,100+cc_divi(900*cc_wave(p-c*10923),1000));
+ case 10: return cc_hsv(h+120*(c%2),s,b);
+ case 11: return cc_hsv(h+cc_divi(120*cc_wave(p+c*6500),1000)-60,s,b);
+ case 12: return cc_paint(h+cc_divi(130*cc_wave(p+c*8100),1000)-65,s,b,220+cc_divi(780*cc_wave(p*2-c*5900),1000));
+ case 13: return cc_paint(h+cc_divi(50*cc_noise(p,c,41),1000),cc_divi(s*80,100),b,140+cc_divi(860*cc_peak(cc_noise(p,c,43),1000,200),1000));
+ case 14: return cc_paint(h-160+cc_divi(48*cc_noise(p,c,47),1000),s,b,400+cc_divi(600*cc_noise(p,c,49),1000));
+ case 15: return cc_paint(h+120*(c%2),s,b,cc_hashint(cc_divi(p,8192),c,97)%3==0?1000:0);
+ case 16: return cc_paint(h+cc_divi(80*cc_wave(p+c*7000),1000),cc_divi(s*45,100),b,620+cc_divi(380*cc_wave(p*2+c*3800),1000));
+ case 17: return cc_paint(h+195+cc_divi(45*cc_wave(p+c*4900),1000)-160,s,b,180+cc_divi(820*cc_wave(p-c*7200),1000));
+ case 18: return cc_paint(h-160+cc_divi(65*c,5)+cc_divi(28*cc_wave(p),1000),s,b,700+cc_divi(300*cc_wave(p+c*2500),1000));
+ case 19: return cc_paint(h-160+cc_divi(25*cc_wave(p+c*9000),1000),s,b,180+cc_divi(820*cc_wave(p-c*6000)*cc_wave(p+c*4000),1000000));
+ case 20: return cc_paint(h-160+90+cc_divi(55*cc_noise(p,c,13),1000),s,b,210+cc_divi(790*cc_noise(p,c,19),1000));
+ case 21: return cc_paint(h+cc_divi(160*cc_wave(p*2+c*8500),1000),s,b,cc_divi(cc_wave(p+c*11000)+cc_wave(p*3-c*6000),2));
+ case 22: return cc_paint(h+cc_divi(75*cc_trail(c,p,0,44000),1000),s,b,cc_trail(c,p,0,44000));
+ case 23: return cc_paint(h+cc_divi(160*cc_trail(5-c,p,15000,18000),1000),s,b,cc_maxint(cc_trail(c,p,0,18000),cc_trail(5-c,p,15000,18000)));
+ case 24: return cc_paint(h+90*(c>=3?1:0),s,b,80+cc_divi(920*cc_peak((c%3)*1000,cc_divi(2000*cc_triangle(p),1000),900),1000));
+ case 25: return cc_paint(h,s,b,80+cc_divi(920*cc_peak((5-cc_absint(2*c-5))*500,cc_divi(6000*p,65536)-1750,1300),1000));
+ case 26: return cc_paint(h,s,b,1000-140*cc_absint(2*c-5));
+ case 27: return cc_paint(h+cc_divi(50*cc_wave(p*2-cc_absint(2*c-5)*7200),1000),s,b,cc_divi(cc_wave(p*2-cc_absint(2*c-5)*7200)*cc_wave(p),1000));
+ case 28: return cc_paint(h+20*c,cc_divi(s*60,100),b,80+cc_divi(920*cc_wave(p*2+c*c*7300)*cc_wave(p+c*13300),1000000));
+ case 29: return cc_paint(h-160+65+cc_divi(35*cc_wave(p+c*9200),1000),s,b,60+cc_divi(940*cc_peak(c*1000,cc_divi(5000*cc_wave(p),1000),1050)*cc_wave(p*3),1000000));
+ case 30: return cc_paint(h-160+25+cc_divi(13*cc_noise(p,0,67),1000),s,b,620+cc_divi(380*cc_noise(p,0,69),1000));
+ case 31: return cc_paint(h-160+cc_divi(24*cc_noise(p,c,73),1000),s,b,90+cc_divi(910*cc_noise(p,c,79)*cc_noise(p,c,83),1000000));
+ case 32: return cc_paint(h-160+190+cc_divi(25*cc_noise(p,c,37),1000),s,b,80+cc_divi(920*cc_peak(c*1000,cc_divi(8200*p,65536)-1600,1300)*cc_noise(p,c,39),1000000));
+ case 33: return cc_paint(h+85+cc_divi(110*cc_wave(p+c*9200),1000),s,b,180+cc_divi(600*cc_wave(p-c*7300)+220*cc_noise(p,c,71),1000));
+ case 34: return cc_paint(h+cc_divi(35*cc_wave(p+c*6100),1000),cc_divi(s*35,100),b,450+cc_divi(550*cc_peak(cc_wave(p*3-c*9700),1000,350),1000));
+ case 35: return cc_paint(h-160+100+cc_divi(100*cc_wave(p*3-c*12000),1000),s,b,100+cc_divi(900*cc_wave(p+c*10500)*cc_wave(p*2+c*2100),1000000));
+ case 36: return cc_paint(h,s,b,cc_divi(cc_wave(p-c*10923)*cc_wave(p-c*10923),1000));
+ case 37: return cc_paint(h+180*((c+cc_divi(p,16384))%2),s,b,1000);
+ case 38: return cc_paint(h,s,b,c==cc_divi(p*6,65536)?1000:0);
+ case 39: return cc_paint(h+120*cc_divi(c,2),s,b,cc_divi(c,2)==cc_divi(p*3,65536)?1000:0);
+ default: return cc_hsv(h,s,b);
+ }
 }
-static struct zmk_led_hsb hsb_scale_zero_max(struct zmk_led_hsb hsb) {
-    hsb.b = hsb.b * CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX / BRT_MAX;
-    return hsb;
+static inline uint16_t corne_column_slew(uint16_t current,unsigned target,unsigned rise,unsigned fall){
+ int desired=(int)target*256;int d=desired-current;
+ unsigned ms=d>=0?rise:fall;
+ if(!ms)return desired;
+ int step=(255*256*25+ms-1)/ms;
+ if(d>step)d=step;else if(d< -step)d= -step;
+ return current+d;
 }
-
-static struct led_rgb hsb_to_rgb(struct zmk_led_hsb hsb) {
-    float r = 0, g = 0, b = 0;
-
-    uint8_t i = hsb.h / 60;
-    float v = hsb.b / ((float)BRT_MAX);
-    float s = hsb.s / ((float)SAT_MAX);
-    float f = hsb.h / ((float)HUE_MAX) * 6 - i;
-    float p = v * (1 - s);
-    float q = v * (1 - f * s);
-    float t = v * (1 - (1 - f) * s);
-    switch (i % 6) {
-    case 0:
-        r = v;
-        g = t;
-        b = p;
-        break;
-    case 1:
-        r = q;
-        g = v;
-        b = p;
-        break;
-    case 2:
-        r = p;
-        g = v;
-        b = t;
-        break;
-    case 3:
-        r = p;
-        g = q;
-        b = v;
-        break;
-    case 4:
-        r = t;
-        g = p;
-        b = v;
-        break;
-    case 5:
-        r = v;
-        g = p;
-        b = q;
-        break;
-    }
-    struct led_rgb rgb = {r : r * 255, g : g * 255, b : b * 255};
-
-    return rgb;
-}
-
-/* --------------------------------------------------------------------------
- * Eyelash RGB helpers and globally-smoothed renderer.
- * -------------------------------------------------------------------------- */
-
-static inline uint8_t eyelash_logical_column(int pixel_index) {
-    return (uint8_t)(pixel_index % EYELASH_LOGICAL_COLUMNS);
-}
-
-static inline uint8_t eyelash_logical_row(int pixel_index) {
-    return (uint8_t)(pixel_index / EYELASH_LOGICAL_COLUMNS);
-}
-
-static uint16_t eyelash_wrap_hue(int hue) {
-    hue %= HUE_MAX;
-    if (hue < 0) {
-        hue += HUE_MAX;
-    }
-    return (uint16_t)hue;
-}
-
-static uint8_t eyelash_triangle_percent(uint16_t phase, uint16_t period) {
-    if (period < 2) {
-        return 100;
-    }
-
-    phase %= period;
-    const uint16_t half = period / 2U;
-
-    if (phase <= half) {
-        return (uint8_t)((phase * 100U) / MAX(half, 1U));
-    }
-
-    return (uint8_t)(((period - phase) * 100U) / MAX(period - half, 1U));
+static inline unsigned corne_column_phase_step(unsigned speed){
+ static const uint16_t steps[]={96,160,256,416,640};
+ return steps[speed>=1&&speed<=5?speed-1:2];
 }
 
-static uint8_t eyelash_lerp_u8(uint8_t a, uint8_t b, uint8_t pct) {
-    int value = (int)a + (((int)b - (int)a) * (int)pct) / 100;
-    return (uint8_t)CLAMP(value, 0, 255);
-}
-
-static uint8_t eyelash_peak_percent(uint16_t distance, uint16_t radius, uint8_t floor_pct) {
-    if (radius == 0 || distance >= radius) {
-        return floor_pct;
-    }
-
-    return floor_pct +
-           (uint8_t)(((uint32_t)(100U - floor_pct) * (radius - distance)) / radius);
-}
-
-/* Small deterministic hash. Random-looking effects interpolate between
- * deterministic keyframes, so they are repeatable and never hard-flicker. */
-static uint32_t eyelash_hash32(uint32_t x) {
-    x ^= x >> 16;
-    x *= 0x7feb352dU;
-    x ^= x >> 15;
-    x *= 0x846ca68bU;
-    x ^= x >> 16;
-    return x;
-}
-
-/* brightness_percent is relative to the user's current RGB brightness. */
-static struct led_rgb eyelash_effect_rgb(int hue, uint8_t saturation,
-                                         uint8_t brightness_percent) {
-    struct zmk_led_hsb hsb = state.color;
-
-    saturation = MIN(saturation, SAT_MAX);
-    brightness_percent = MIN(brightness_percent, 100U);
-
-    hsb.h = eyelash_wrap_hue(hue);
-    hsb.s = saturation;
-    hsb.b = (uint8_t)(((uint16_t)state.color.b * brightness_percent) / 100U);
-
-    return hsb_to_rgb(hsb_scale_zero_max(hsb));
-}
-
-/* Palette-relative hue controls: preserve the designed palette at HUE_START,
- * while HUI/HUD rotate every hue in the palette by the same amount. */
-static int eyelash_palette_hue(int base_hue) {
-    return eyelash_wrap_hue(base_hue + (int)state.color.h -
-                            (int)CONFIG_ZMK_RGB_UNDERGLOW_HUE_START);
-}
-
-/* Let SAT controls desaturate a palette without destroying relative hue offsets. */
-static uint8_t eyelash_palette_saturation(uint8_t designed_saturation) {
-    return (uint8_t)(((uint16_t)MIN(designed_saturation, SAT_MAX) * state.color.s) / SAT_MAX);
-}
-
-static uint8_t eyelash_smooth_channel(uint8_t current, uint8_t target) {
-    if (current == target) {
-        return current;
-    }
-
-    int16_t delta = (int16_t)target - (int16_t)current;
-    int16_t step = delta / EYELASH_RGB_SMOOTH_DIVISOR;
-
-    if (step == 0) {
-        step = (delta > 0) ? 1 : -1;
-    }
-
-    return (uint8_t)((int16_t)current + step);
-}
-
+#include "corne_columns.h"
+static uint16_t column_accumulator[6][3];
 /* Compare only on-wire color channels, not Zephyr's optional scratch byte. */
 static bool eyelash_same_frame(const struct led_rgb *a, const struct led_rgb *b) {
     for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
@@ -468,11 +341,19 @@ static int eyelash_flush_smoothed_frame(void) {
         smoothed_pixels_initialized = true;
     }
 
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
-        smoothed_pixels[i].r = eyelash_smooth_channel(smoothed_pixels[i].r, pixels[i].r);
-        smoothed_pixels[i].g = eyelash_smooth_channel(smoothed_pixels[i].g, pixels[i].g);
-        smoothed_pixels[i].b = eyelash_smooth_channel(smoothed_pixels[i].b, pixels[i].b);
+    int32_t fade[3];corne_columns_get(state.current_effect,fade);
+    for(unsigned i=0;i<6;i++){
+        /* A cleared overlay buffer also clears the fractional accumulator. */
+        if(!smoothed_pixels[i].r&&!smoothed_pixels[i].g&&!smoothed_pixels[i].b &&
+           (column_accumulator[i][0]>127||column_accumulator[i][1]>127||column_accumulator[i][2]>127))
+            memset(column_accumulator[i],0,sizeof(column_accumulator[i]));
+        column_accumulator[i][0]=corne_column_slew(column_accumulator[i][0],pixels[i].r,fade[0],fade[1]);
+        column_accumulator[i][1]=corne_column_slew(column_accumulator[i][1],pixels[i].g,fade[0],fade[1]);
+        column_accumulator[i][2]=corne_column_slew(column_accumulator[i][2],pixels[i].b,fade[0],fade[1]);
+        smoothed_pixels[i]=(struct led_rgb){.r=(column_accumulator[i][0]+128u)/256u,
+            .g=(column_accumulator[i][1]+128u)/256u,.b=(column_accumulator[i][2]+128u)/256u};
     }
+    for(unsigned i=6;i<STRIP_NUM_PIXELS;i++)smoothed_pixels[i]=(struct led_rgb){0,0,0};
 
     uint32_t generation = corne_ext_power_generation(ext_power);
     int64_t now = k_uptime_get();
@@ -496,695 +377,17 @@ static int eyelash_flush_smoothed_frame(void) {
     return rc;
 }
 
-static uint8_t eyelash_interpolated_random_level(uint32_t seed, uint16_t step,
-                                                  uint16_t keyframe_len,
-                                                  uint8_t min_pct,
-                                                  uint8_t max_pct) {
-    const uint32_t frame = step / keyframe_len;
-    const uint8_t frac = (uint8_t)(((step % keyframe_len) * 100U) / keyframe_len);
-
-    const uint32_t r0 = eyelash_hash32(seed + frame * 0x9e3779b9U);
-    const uint32_t r1 = eyelash_hash32(seed + (frame + 1U) * 0x9e3779b9U);
-
-    const uint8_t span = max_pct - min_pct;
-    const uint8_t a = min_pct + (uint8_t)(r0 % (span + 1U));
-    const uint8_t b = min_pct + (uint8_t)(r1 % (span + 1U));
-
-    return eyelash_lerp_u8(a, b, frac);
-}
-
-/* --------------------------------------------------------------------------
- * Existing effects 0..15. IDs are retained for settings compatibility.
- * Their visual updates are now passed through the common smooth renderer.
- * -------------------------------------------------------------------------- */
-
-/* 0: Solid user color. */
-static void zmk_rgb_underglow_effect_solid(void) {
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        pixels[i] = hsb_to_rgb(hsb_scale_min_max(state.color));
+/* V34: six logical columns, directly mapped to working addresses 0..5. */
+static void corne_render_columns(void){
+    int brightness=CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN+
+        (CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX-CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN)*state.color.b/100;
+    for(unsigned i=0;i<EYELASH_LOGICAL_COLUMNS;i++){
+        uint32_t rgb=corne_column_color(state.current_effect,state.color.h,state.color.s,brightness,state.animation_step,i);
+        pixels[i]=(struct led_rgb){.r=rgb>>16,.g=rgb>>8,.b=rgb};
     }
+    for(unsigned i=EYELASH_LOGICAL_COLUMNS;i<STRIP_NUM_PIXELS;i++)pixels[i]=(struct led_rgb){0,0,0};
+    state.animation_step=(uint16_t)(state.animation_step+corne_column_phase_step(state.animation_speed));
 }
-
-/* 1: Whole-strip breathing. */
-static void zmk_rgb_underglow_effect_breathe(void) {
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        struct zmk_led_hsb hsb = state.color;
-        hsb.b = (uint8_t)(((uint16_t)state.color.b * abs(state.animation_step - 1200)) / 1200U);
-        pixels[i] = hsb_to_rgb(hsb_scale_zero_max(hsb));
-    }
-
-    state.animation_step += state.animation_speed * 10;
-
-    if (state.animation_step > 2400) {
-        state.animation_step = 0;
-    }
-}
-
-/* 2: Whole-strip hue spectrum. */
-static void zmk_rgb_underglow_effect_spectrum(void) {
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        struct zmk_led_hsb hsb = state.color;
-        hsb.h = state.animation_step;
-        pixels[i] = hsb_to_rgb(hsb_scale_min_max(hsb));
-    }
-
-    state.animation_step = (state.animation_step + state.animation_speed) % HUE_MAX;
-}
-
-/* 3: Rainbow swirl across seven columns. */
-static void zmk_rgb_underglow_effect_swirl(void) {
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        struct zmk_led_hsb hsb = state.color;
-        hsb.h = (HUE_MAX / EYELASH_LOGICAL_COLUMNS * i + state.animation_step) % HUE_MAX;
-        pixels[i] = hsb_to_rgb(hsb_scale_min_max(hsb));
-    }
-
-    state.animation_step = (state.animation_step + state.animation_speed * 2U) % HUE_MAX;
-}
-
-/* 4: Static seven-column rainbow. HUI/HUD rotates the palette. */
-static void zmk_rgb_underglow_effect_column_rainbow(void) {
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const int hue = state.color.h + (HUE_MAX * col) / EYELASH_LOGICAL_COLUMNS;
-        pixels[i] = eyelash_effect_rgb(hue, state.color.s, 100);
-    }
-}
-
-/* 5: Moving rainbow wave across seven logical columns. */
-static void zmk_rgb_underglow_effect_rainbow_wave(void) {
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const int hue = state.color.h + (HUE_MAX * col) / EYELASH_LOGICAL_COLUMNS +
-                        state.animation_step;
-        pixels[i] = eyelash_effect_rgb(hue, state.color.s, 100);
-    }
-
-    state.animation_step =
-        (state.animation_step + state.animation_speed * 2U) % HUE_MAX;
-}
-
-/* 6: Smooth Scanner / Cylon with a continuous sub-column position. */
-static void zmk_rgb_underglow_effect_scanner(void) {
-    const uint16_t sub = 32U;
-    const uint16_t edge = (EYELASH_LOGICAL_COLUMNS - 1U) * sub;
-    const uint16_t path = edge * 2U;
-    uint16_t phase = state.animation_step % path;
-    uint16_t head = (phase <= edge) ? phase : (path - phase);
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint16_t col_pos = eyelash_logical_column(i) * sub;
-        const uint16_t distance = (head > col_pos) ? (head - col_pos) : (col_pos - head);
-        const uint8_t pct = eyelash_peak_percent(distance, sub * 3U, 3U);
-        pixels[i] = eyelash_effect_rgb(state.color.h, state.color.s, pct);
-    }
-
-    state.animation_step =
-        (state.animation_step + state.animation_speed * 2U) % path;
-}
-
-/* 7: Soft ring travels from the center toward both edges. */
-static void zmk_rgb_underglow_effect_center_out(void) {
-    const uint16_t sub = 32U;
-    const uint8_t center = EYELASH_LOGICAL_COLUMNS / 2U;
-    const uint16_t max_radius = center * sub;
-    const uint16_t cycle = max_radius + sub * 2U;
-    const uint16_t ring = state.animation_step % cycle;
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint16_t distance =
-            (uint16_t)abs((int)eyelash_logical_column(i) - (int)center) * sub;
-        const uint16_t delta = (distance > ring) ? (distance - ring) : (ring - distance);
-        const uint8_t pct = eyelash_peak_percent(delta, sub + sub / 2U, 2U);
-        pixels[i] = eyelash_effect_rgb(state.color.h, state.color.s, pct);
-    }
-
-    state.animation_step =
-        (state.animation_step + state.animation_speed * 2U) % cycle;
-}
-
-/* 8: Continuous meteor with a soft directed tail. */
-static void zmk_rgb_underglow_effect_meteor(void) {
-    const uint16_t sub = 32U;
-    const uint16_t period = EYELASH_LOGICAL_COLUMNS * sub;
-    const uint16_t head = state.animation_step % period;
-    const uint16_t tail = sub * 4U;
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint16_t pos = eyelash_logical_column(i) * sub;
-        const uint16_t behind = (head + period - pos) % period;
-        uint8_t pct = 2U;
-
-        if (behind <= tail) {
-            pct = 8U + (uint8_t)(((uint32_t)92U * (tail - behind)) / tail);
-        }
-
-        pixels[i] = eyelash_effect_rgb(state.color.h, state.color.s, pct);
-    }
-
-    state.animation_step =
-        (state.animation_step + state.animation_speed * 2U) % period;
-}
-
-/* 9: Soft user-color brightness wave across columns. */
-static void zmk_rgb_underglow_effect_pulse_wave(void) {
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const uint16_t phase =
-            (state.animation_step + (200U * col) / EYELASH_LOGICAL_COLUMNS) % 200U;
-        const uint8_t wave = eyelash_triangle_percent(phase, 200U);
-        const uint8_t pct = 12U + (uint8_t)((wave * 88U) / 100U);
-        pixels[i] = eyelash_effect_rgb(state.color.h, state.color.s, pct);
-    }
-
-    state.animation_step = (state.animation_step + state.animation_speed * 2U) % 200U;
-}
-
-/* 10: Two alternating hue families smoothly trade places. */
-static void zmk_rgb_underglow_effect_alternating(void) {
-    const uint8_t mix = eyelash_triangle_percent(state.animation_step, 200U);
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const bool odd = (col & 1U) != 0;
-        const int offset = odd ? (180 - (180 * mix) / 100) : ((180 * mix) / 100);
-        pixels[i] = eyelash_effect_rgb(state.color.h + offset, state.color.s, 100U);
-    }
-
-    state.animation_step = (state.animation_step + state.animation_speed * 2U) % 200U;
-}
-
-/* 11: Compact moving hue gradient. */
-static void zmk_rgb_underglow_effect_moving_gradient(void) {
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const int hue = state.color.h + col * 28 + state.animation_step;
-        pixels[i] = eyelash_effect_rgb(hue, state.color.s, 100);
-    }
-
-    state.animation_step =
-        (state.animation_step + state.animation_speed * 2U) % HUE_MAX;
-}
-
-/* 12: Slow neighboring hue/brightness curtains. */
-static void zmk_rgb_underglow_effect_aurora(void) {
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const uint8_t row = eyelash_logical_row(i);
-        const uint16_t phase = (state.animation_step + col * 23U + row * 11U) % 180U;
-        const uint8_t wave = eyelash_triangle_percent(phase, 180U);
-        const int hue_offset = ((int)wave - 50) / 2;
-        const int hue = state.color.h + col * 8 + hue_offset;
-        const uint8_t pct = 38U + (uint8_t)((wave * 62U) / 100U);
-        pixels[i] = eyelash_effect_rgb(hue, state.color.s, pct);
-    }
-
-    state.animation_step = (state.animation_step + state.animation_speed) % 180U;
-}
-
-/* 13: Column-synchronized sparkle, now interpolated between random keyframes. */
-static void zmk_rgb_underglow_effect_sparkle(void) {
-    const uint16_t key_len = 18U;
-    const uint32_t frame = state.animation_step / key_len;
-    const uint8_t frac =
-        (uint8_t)(((state.animation_step % key_len) * 100U) / key_len);
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const uint32_t seed = col * 0x85ebca6bU;
-        const uint32_t r0 = eyelash_hash32(seed + frame * 0x9e3779b9U);
-        const uint32_t r1 = eyelash_hash32(seed + (frame + 1U) * 0x9e3779b9U);
-
-        const uint8_t a = ((r0 & 0x7U) < 2U) ? 100U : (uint8_t)(12U + ((r0 >> 8) % 18U));
-        const uint8_t b = ((r1 & 0x7U) < 2U) ? 100U : (uint8_t)(12U + ((r1 >> 8) % 18U));
-        const uint8_t pct = eyelash_lerp_u8(a, b, frac);
-        const int hue = state.color.h + (int)((r0 >> 16) % 25U) - 12;
-
-        pixels[i] = eyelash_effect_rgb(hue, state.color.s, pct);
-    }
-
-    state.animation_step =
-        (state.animation_step + state.animation_speed) % 60000U;
-}
-
-/* 14: Warm flame with slow interpolated heat variation. */
-static void zmk_rgb_underglow_effect_fire(void) {
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const uint8_t row = eyelash_logical_row(i);
-        const uint32_t seed = col * 0x165667b1U + row * 0x27d4eb2dU;
-        const uint8_t pct =
-            eyelash_interpolated_random_level(seed, state.animation_step, 14U, 42U, 100U);
-        const uint16_t flame_frame = state.animation_step / 14U;
-        const uint8_t hue_frac = (uint8_t)(((state.animation_step % 14U) * 100U) / 14U);
-        const uint32_t hue_rnd0 = eyelash_hash32(seed + flame_frame * 0x9e3779b9U);
-        const uint32_t hue_rnd1 = eyelash_hash32(seed + (flame_frame + 1U) * 0x9e3779b9U);
-        const int jitter0 = (int)(hue_rnd0 % 11U) - 5;
-        const int jitter1 = (int)(hue_rnd1 % 11U) - 5;
-        const int jitter = jitter0 + ((jitter1 - jitter0) * hue_frac) / 100;
-        /* Brighter/hotter flame trends toward yellow; cooler areas stay red-orange. */
-        const int thermal_hue = 4 + (((int)pct - 42) * 34) / 58;
-        const int hue = eyelash_palette_hue(thermal_hue + jitter);
-
-        pixels[i] = eyelash_effect_rgb(hue, eyelash_palette_saturation(100U), pct);
-    }
-
-    state.animation_step =
-        (state.animation_step + state.animation_speed) % 60000U;
-}
-
-/* 15: Smooth green Matrix head with a fading directed tail. */
-static void zmk_rgb_underglow_effect_matrix(void) {
-    const uint16_t sub = 32U;
-    const uint16_t period = EYELASH_LOGICAL_COLUMNS * sub;
-    const uint16_t head = state.animation_step % period;
-    const uint16_t tail = sub * 4U;
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint16_t pos = eyelash_logical_column(i) * sub;
-        const uint16_t behind = (head + period - pos) % period;
-        uint8_t pct = 2U;
-
-        if (behind <= tail) {
-            pct = 6U + (uint8_t)(((uint32_t)94U * (tail - behind)) / tail);
-        }
-
-        pixels[i] = eyelash_effect_rgb(eyelash_palette_hue(120), state.color.s, pct);
-    }
-
-    state.animation_step =
-        (state.animation_step + state.animation_speed * 2U) % period;
-}
-
-/* --------------------------------------------------------------------------
- * New smooth effects 16..35.
- * -------------------------------------------------------------------------- */
-
-/* 16: Low-saturation pastel color flow. */
-static void zmk_rgb_underglow_effect_pastel_flow(void) {
-    const uint8_t sat = (uint8_t)(((uint16_t)state.color.s * 48U) / SAT_MAX);
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const uint8_t row = eyelash_logical_row(i);
-        const int hue = state.color.h + col * 24 + row * 12 + state.animation_step;
-        const uint8_t wave =
-            eyelash_triangle_percent(state.animation_step + col * 17U + row * 9U, 220U);
-        const uint8_t pct = 72U + (uint8_t)((wave * 28U) / 100U);
-        pixels[i] = eyelash_effect_rgb(hue, sat, pct);
-    }
-
-    state.animation_step = (state.animation_step + state.animation_speed) % HUE_MAX;
-}
-
-/* 17: Blue/teal ocean swell. */
-static void zmk_rgb_underglow_effect_ocean(void) {
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const uint8_t row = eyelash_logical_row(i);
-        const uint8_t wave =
-            eyelash_triangle_percent(state.animation_step + col * 22U + row * 37U, 240U);
-        const int hue = eyelash_palette_hue(175 + (int)((wave * 55U) / 100U));
-        const uint8_t pct = 28U + (uint8_t)((wave * 72U) / 100U);
-        pixels[i] = eyelash_effect_rgb(hue, eyelash_palette_saturation(88U), pct);
-    }
-
-    state.animation_step = (state.animation_step + state.animation_speed) % 240U;
-}
-
-/* 18: Warm sunset gradient, slowly breathing. */
-static void zmk_rgb_underglow_effect_sunset(void) {
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const uint8_t row = eyelash_logical_row(i);
-        const int hue = eyelash_palette_hue(330 + (55 * col) / (EYELASH_LOGICAL_COLUMNS - 1U) + row * 3);
-        const uint8_t wave =
-            eyelash_triangle_percent(state.animation_step + col * 8U, 260U);
-        const uint8_t pct = 62U + (uint8_t)((wave * 38U) / 100U);
-        pixels[i] = eyelash_effect_rgb(hue, eyelash_palette_saturation(92U), pct);
-    }
-
-    state.animation_step = (state.animation_step + state.animation_speed) % 260U;
-}
-
-/* 19: Red/orange lava currents. */
-static void zmk_rgb_underglow_effect_lava(void) {
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const uint8_t row = eyelash_logical_row(i);
-        const uint8_t wave1 =
-            eyelash_triangle_percent(state.animation_step + col * 29U + row * 41U, 220U);
-        const uint8_t wave2 =
-            eyelash_triangle_percent(state.animation_step * 2U + col * 13U, 170U);
-        const uint8_t mix = (uint8_t)(((uint16_t)wave1 + wave2) / 2U);
-        const int hue = eyelash_palette_hue(2 + (int)((mix * 42U) / 100U));
-        const uint8_t pct = 30U + (uint8_t)((mix * 70U) / 100U);
-        pixels[i] = eyelash_effect_rgb(hue, eyelash_palette_saturation(100U), pct);
-    }
-
-    state.animation_step = (state.animation_step + state.animation_speed) % 600U;
-}
-
-/* 20: Deep green forest canopy movement. */
-static void zmk_rgb_underglow_effect_forest(void) {
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const uint8_t row = eyelash_logical_row(i);
-        const uint8_t wave =
-            eyelash_triangle_percent(state.animation_step + col * 31U + row * 47U, 300U);
-        const int hue = eyelash_palette_hue(92 + (int)((wave * 48U) / 100U));
-        const uint8_t pct = 22U + (uint8_t)((wave * 68U) / 100U);
-        pixels[i] = eyelash_effect_rgb(hue, eyelash_palette_saturation(90U), pct);
-    }
-
-    state.animation_step = (state.animation_step + state.animation_speed) % 300U;
-}
-
-/* 21: Multi-axis plasma using two smooth triangle fields. */
-static void zmk_rgb_underglow_effect_plasma(void) {
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const uint8_t row = eyelash_logical_row(i);
-        const uint8_t a =
-            eyelash_triangle_percent(state.animation_step + col * 35U + row * 21U, 240U);
-        const uint8_t b =
-            eyelash_triangle_percent(state.animation_step * 2U + col * 17U + (3U - row) * 29U, 190U);
-        const uint8_t mix = (uint8_t)(((uint16_t)a + b) / 2U);
-        const int hue = state.color.h + (int)((mix * 240U) / 100U);
-        const uint8_t pct = 45U + (uint8_t)((mix * 55U) / 100U);
-        pixels[i] = eyelash_effect_rgb(hue, state.color.s, pct);
-    }
-
-    state.animation_step = (state.animation_step + state.animation_speed) % 1000U;
-}
-
-/* 22: Long single comet, softer and longer than Meteor. */
-static void zmk_rgb_underglow_effect_comet(void) {
-    const uint16_t sub = 32U;
-    const uint16_t period = EYELASH_LOGICAL_COLUMNS * sub;
-    const uint16_t head = state.animation_step % period;
-    const uint16_t tail = sub * 6U;
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint16_t pos = eyelash_logical_column(i) * sub;
-        const uint16_t behind = (head + period - pos) % period;
-        const uint8_t pct =
-            (behind <= tail) ? (8U + (uint8_t)(((uint32_t)92U * (tail - behind)) / tail)) : 4U;
-        const int hue = state.color.h + (int)(eyelash_logical_row(i) * 5U);
-        pixels[i] = eyelash_effect_rgb(hue, state.color.s, pct);
-    }
-
-    state.animation_step =
-        (state.animation_step + state.animation_speed) % period;
-}
-
-/* 23: Two opposite comets orbiting the strip. */
-static void zmk_rgb_underglow_effect_dual_comet(void) {
-    const uint16_t sub = 32U;
-    const uint16_t period = EYELASH_LOGICAL_COLUMNS * sub;
-    const uint16_t head1 = state.animation_step % period;
-    const uint16_t head2 = (head1 + period / 2U) % period;
-    const uint16_t tail = sub * 3U;
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint16_t pos = eyelash_logical_column(i) * sub;
-        const uint16_t d1 = (head1 + period - pos) % period;
-        const uint16_t d2 = (head2 + period - pos) % period;
-        uint8_t p1 = (d1 <= tail) ? (uint8_t)(10U + (90U * (tail - d1)) / tail) : 3U;
-        uint8_t p2 = (d2 <= tail) ? (uint8_t)(10U + (90U * (tail - d2)) / tail) : 3U;
-        const uint8_t pct = MAX(p1, p2);
-        const int hue = state.color.h + ((p2 > p1) ? 80 : 0);
-        pixels[i] = eyelash_effect_rgb(hue, state.color.s, pct);
-    }
-
-    state.animation_step =
-        (state.animation_step + state.animation_speed * 2U) % period;
-}
-
-/* 24: Two mirrored scanner heads. */
-static void zmk_rgb_underglow_effect_dual_scanner(void) {
-    const uint16_t sub = 32U;
-    const uint16_t edge = (EYELASH_LOGICAL_COLUMNS - 1U) * sub;
-    const uint16_t path = edge * 2U;
-    uint16_t phase = state.animation_step % path;
-    uint16_t head1 = (phase <= edge) ? phase : (path - phase);
-    uint16_t head2 = edge - head1;
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint16_t pos = eyelash_logical_column(i) * sub;
-        const uint16_t d1 = (head1 > pos) ? (head1 - pos) : (pos - head1);
-        const uint16_t d2 = (head2 > pos) ? (head2 - pos) : (pos - head2);
-        const uint8_t p1 = eyelash_peak_percent(d1, sub * 2U, 2U);
-        const uint8_t p2 = eyelash_peak_percent(d2, sub * 2U, 2U);
-        const uint8_t pct = MAX(p1, p2);
-        pixels[i] = eyelash_effect_rgb(state.color.h + ((p2 > p1) ? 55 : 0),
-                                       state.color.s, pct);
-    }
-
-    state.animation_step =
-        (state.animation_step + state.animation_speed * 2U) % path;
-}
-
-/* 25: Two bright fronts move from outer edges to the center and back. */
-static void zmk_rgb_underglow_effect_edge_in(void) {
-    const uint16_t sub = 32U;
-    const uint16_t edge = (EYELASH_LOGICAL_COLUMNS - 1U) * sub;
-    const uint16_t half_edge = edge / 2U;
-    const uint16_t cycle = half_edge * 2U;
-    uint16_t phase = state.animation_step % cycle;
-    uint16_t inset = (phase <= half_edge) ? phase : (cycle - phase);
-    uint16_t left = inset;
-    uint16_t right = edge - inset;
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint16_t pos = eyelash_logical_column(i) * sub;
-        const uint16_t dl = (left > pos) ? (left - pos) : (pos - left);
-        const uint16_t dr = (right > pos) ? (right - pos) : (pos - right);
-        const uint8_t pct = MAX(eyelash_peak_percent(dl, sub * 2U, 4U),
-                                eyelash_peak_percent(dr, sub * 2U, 4U));
-        pixels[i] = eyelash_effect_rgb(state.color.h, state.color.s, pct);
-    }
-
-    state.animation_step =
-        (state.animation_step + state.animation_speed * 2U) % cycle;
-}
-
-/* 26: Center glow smoothly expands and contracts. */
-static void zmk_rgb_underglow_effect_center_glow(void) {
-    const uint8_t center = EYELASH_LOGICAL_COLUMNS / 2U;
-    const uint8_t wave = eyelash_triangle_percent(state.animation_step, 240U);
-    const uint16_t radius = 24U + (uint16_t)((wave * 120U) / 100U);
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint16_t distance =
-            (uint16_t)abs((int)eyelash_logical_column(i) - (int)center) * 32U;
-        const uint8_t pct = eyelash_peak_percent(distance, radius, 8U);
-        pixels[i] = eyelash_effect_rgb(state.color.h, state.color.s, pct);
-    }
-
-    state.animation_step = (state.animation_step + state.animation_speed * 2U) % 240U;
-}
-
-/* 27: Repeating soft ripple bands centered on the middle column. */
-static void zmk_rgb_underglow_effect_ripple(void) {
-    const uint8_t center = EYELASH_LOGICAL_COLUMNS / 2U;
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t dist =
-            (uint8_t)abs((int)eyelash_logical_column(i) - (int)center);
-        const uint16_t phase = (state.animation_step + dist * 46U) % 220U;
-        const uint8_t wave = eyelash_triangle_percent(phase, 220U);
-        const uint8_t pct = 8U + (uint8_t)((wave * 92U) / 100U);
-        const int hue = state.color.h + dist * 12;
-        pixels[i] = eyelash_effect_rgb(hue, state.color.s, pct);
-    }
-
-    state.animation_step = (state.animation_step + state.animation_speed * 2U) % 220U;
-}
-
-/* 28: Independent per-LED smooth twinkles. */
-static void zmk_rgb_underglow_effect_twinkle(void) {
-    const uint16_t key_len = 28U;
-    const uint32_t frame = state.animation_step / key_len;
-    const uint8_t frac =
-        (uint8_t)(((state.animation_step % key_len) * 100U) / key_len);
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint32_t seed = (uint32_t)i * 0x27d4eb2dU;
-        const uint32_t r0 = eyelash_hash32(seed + frame * 0x9e3779b9U);
-        const uint32_t r1 = eyelash_hash32(seed + (frame + 1U) * 0x9e3779b9U);
-        const uint8_t a = ((r0 & 0x0FU) < 3U) ? (uint8_t)(65U + ((r0 >> 8) % 36U))
-                                             : (uint8_t)(6U + ((r0 >> 8) % 12U));
-        const uint8_t b = ((r1 & 0x0FU) < 3U) ? (uint8_t)(65U + ((r1 >> 8) % 36U))
-                                             : (uint8_t)(6U + ((r1 >> 8) % 12U));
-        const uint8_t pct = eyelash_lerp_u8(a, b, frac);
-        const int hue = state.color.h + (int)((r0 >> 16) % 41U) - 20;
-        pixels[i] = eyelash_effect_rgb(hue, state.color.s, pct);
-    }
-
-    state.animation_step =
-        (state.animation_step + state.animation_speed) % 60000U;
-}
-
-/* 29: Sparse slow green/gold fireflies on a dark background. */
-static void zmk_rgb_underglow_effect_fireflies(void) {
-    const uint16_t key_len = 36U;
-    const uint32_t frame = state.animation_step / key_len;
-    const uint8_t frac =
-        (uint8_t)(((state.animation_step % key_len) * 100U) / key_len);
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint32_t seed = (uint32_t)i * 0x165667b1U + 0x1234U;
-        const uint32_t r0 = eyelash_hash32(seed + frame * 0x85ebca6bU);
-        const uint32_t r1 = eyelash_hash32(seed + (frame + 1U) * 0x85ebca6bU);
-        const uint8_t a = ((r0 & 0x1FU) < 5U) ? (uint8_t)(55U + ((r0 >> 8) % 46U)) : 3U;
-        const uint8_t b = ((r1 & 0x1FU) < 5U) ? (uint8_t)(55U + ((r1 >> 8) % 46U)) : 3U;
-        const uint8_t pct = eyelash_lerp_u8(a, b, frac);
-        const int hue = eyelash_palette_hue(70 + (int)((r0 >> 16) % 55U));
-        pixels[i] = eyelash_effect_rgb(hue, eyelash_palette_saturation(92U), pct);
-    }
-
-    state.animation_step =
-        (state.animation_step + state.animation_speed) % 60000U;
-}
-
-/* 30: Gentle warm candlelight, no hard flicker. */
-static void zmk_rgb_underglow_effect_candle(void) {
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint32_t seed = (uint32_t)i * 0x85ebca6bU;
-        const uint8_t pct =
-            eyelash_interpolated_random_level(seed, state.animation_step, 24U, 52U, 88U);
-        const uint32_t r =
-            eyelash_hash32(seed + (state.animation_step / 24U) * 0x27d4eb2dU);
-        const int hue = eyelash_palette_hue(24 + (int)(r % 14U));
-        pixels[i] = eyelash_effect_rgb(hue, eyelash_palette_saturation(88U), pct);
-    }
-
-    state.animation_step =
-        (state.animation_step + state.animation_speed) % 60000U;
-}
-
-/* 31: Sparse red/orange embers over a very dim warm bed. */
-static void zmk_rgb_underglow_effect_embers(void) {
-    const uint16_t key_len = 32U;
-    const uint32_t frame = state.animation_step / key_len;
-    const uint8_t frac =
-        (uint8_t)(((state.animation_step % key_len) * 100U) / key_len);
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint32_t seed = (uint32_t)i * 0x9e3779b9U;
-        const uint32_t r0 = eyelash_hash32(seed + frame * 0x165667b1U);
-        const uint32_t r1 = eyelash_hash32(seed + (frame + 1U) * 0x165667b1U);
-        const uint8_t a = ((r0 & 0x0FU) < 4U) ? (uint8_t)(50U + ((r0 >> 8) % 51U)) : 8U;
-        const uint8_t b = ((r1 & 0x0FU) < 4U) ? (uint8_t)(50U + ((r1 >> 8) % 51U)) : 8U;
-        const uint8_t pct = eyelash_lerp_u8(a, b, frac);
-        const int hue = eyelash_palette_hue(2 + (int)((r0 >> 16) % 32U));
-        pixels[i] = eyelash_effect_rgb(hue, eyelash_palette_saturation(100U), pct);
-    }
-
-    state.animation_step =
-        (state.animation_step + state.animation_speed) % 60000U;
-}
-
-/* 32: Blue/cyan curtains move through the seven logical columns. */
-static void zmk_rgb_underglow_effect_soft_rain(void) {
-    const uint16_t sub = 40U;
-    const uint16_t period = EYELASH_LOGICAL_COLUMNS * sub;
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const uint16_t head = state.animation_step % period;
-        const uint16_t pos = col * sub;
-        const uint16_t behind = (head + period - pos) % period;
-        uint8_t pct = 5U;
-
-        if (behind <= sub * 2U) {
-            pct = 10U + (uint8_t)((90U * (sub * 2U - behind)) / (sub * 2U));
-        }
-
-        const int hue = eyelash_palette_hue(185 + col * 4);
-        pixels[i] = eyelash_effect_rgb(hue, eyelash_palette_saturation(82U), pct);
-    }
-
-    state.animation_step =
-        (state.animation_step + state.animation_speed * 2U) % period;
-}
-
-/* 33: Purple/blue galaxy with slow independent stars. */
-static void zmk_rgb_underglow_effect_galaxy(void) {
-    const uint16_t key_len = 40U;
-    const uint32_t frame = state.animation_step / key_len;
-    const uint8_t frac =
-        (uint8_t)(((state.animation_step % key_len) * 100U) / key_len);
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const uint8_t row = eyelash_logical_row(i);
-        const uint32_t seed = (uint32_t)i * 0x85ebca6bU + 0x777U;
-        const uint32_t r0 = eyelash_hash32(seed + frame * 0x27d4eb2dU);
-        const uint32_t r1 = eyelash_hash32(seed + (frame + 1U) * 0x27d4eb2dU);
-        const uint8_t a = ((r0 & 0x1FU) < 4U) ? (uint8_t)(60U + ((r0 >> 8) % 41U))
-                                             : (uint8_t)(15U + ((col + row) % 12U));
-        const uint8_t b = ((r1 & 0x1FU) < 4U) ? (uint8_t)(60U + ((r1 >> 8) % 41U))
-                                             : (uint8_t)(15U + ((col + row) % 12U));
-        const uint8_t pct = eyelash_lerp_u8(a, b, frac);
-        const int hue = eyelash_palette_hue(225 + (int)((r0 >> 16) % 70U));
-        pixels[i] = eyelash_effect_rgb(hue, eyelash_palette_saturation(82U), pct);
-    }
-
-    state.animation_step =
-        (state.animation_step + state.animation_speed) % 60000U;
-}
-
-/* 34: Near-solid user color with a subtle traveling shimmer. */
-static void zmk_rgb_underglow_effect_shimmer(void) {
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const uint8_t row = eyelash_logical_row(i);
-        const uint8_t wave =
-            eyelash_triangle_percent(state.animation_step + col * 21U + row * 17U, 180U);
-        const uint8_t pct = 68U + (uint8_t)((wave * 32U) / 100U);
-        const int hue = state.color.h + ((int)wave - 50) / 10;
-        pixels[i] = eyelash_effect_rgb(hue, state.color.s, pct);
-    }
-
-    state.animation_step = (state.animation_step + state.animation_speed) % 180U;
-}
-
-/* 35: Fixed green/cyan/blue northern-light curtains. */
-static void zmk_rgb_underglow_effect_northern_lights(void) {
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const uint8_t row = eyelash_logical_row(i);
-        const uint8_t wave1 =
-            eyelash_triangle_percent(state.animation_step + col * 27U + row * 19U, 260U);
-        const uint8_t wave2 =
-            eyelash_triangle_percent(state.animation_step * 2U + col * 11U, 210U);
-        const uint8_t mix = (uint8_t)(((uint16_t)wave1 + wave2) / 2U);
-        const int hue = eyelash_palette_hue(115 + (int)((mix * 95U) / 100U));
-        const uint8_t pct = 24U + (uint8_t)((mix * 76U) / 100U);
-        pixels[i] = eyelash_effect_rgb(hue, eyelash_palette_saturation(90U), pct);
-    }
-
-    state.animation_step = (state.animation_step + state.animation_speed) % 1000U;
-}
-
-/* 36: Seven smooth column pulses with phase offsets; one column is a visual group. */
-static void zmk_rgb_underglow_effect_column_pulse(void) {
-    const uint16_t period = 280U;
-    const uint16_t phase_step = period / EYELASH_LOGICAL_COLUMNS;
-
-    for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++) {
-        const uint8_t col = eyelash_logical_column(i);
-        const uint16_t phase = (state.animation_step + col * phase_step) % period;
-        const uint8_t wave = eyelash_triangle_percent(phase, period);
-        const uint8_t pct = 6U + (uint8_t)((wave * 94U) / 100U);
-        pixels[i] = eyelash_effect_rgb(state.color.h, state.color.s, pct);
-    }
-
-    state.animation_step = (state.animation_step + state.animation_speed * 2U) % period;
-}
-
 static void zmk_rgb_underglow_tick(struct k_work *work) {
     k_mutex_lock(&rgb_rail_mutex, K_FOREVER);
     /* A timer callback may already have queued this work when RGB was turned
@@ -1195,127 +398,7 @@ static void zmk_rgb_underglow_tick(struct k_work *work) {
         k_mutex_unlock(&rgb_rail_mutex);
         return;
     }
-    switch (state.current_effect) {
-    case UNDERGLOW_EFFECT_SOLID:
-        zmk_rgb_underglow_effect_solid();
-        break;
-    case UNDERGLOW_EFFECT_BREATHE:
-        zmk_rgb_underglow_effect_breathe();
-        break;
-    case UNDERGLOW_EFFECT_SPECTRUM:
-        zmk_rgb_underglow_effect_spectrum();
-        break;
-    case UNDERGLOW_EFFECT_SWIRL:
-        zmk_rgb_underglow_effect_swirl();
-        break;
-    case UNDERGLOW_EFFECT_COLUMN_RAINBOW:
-        zmk_rgb_underglow_effect_column_rainbow();
-        break;
-    case UNDERGLOW_EFFECT_RAINBOW_WAVE:
-        zmk_rgb_underglow_effect_rainbow_wave();
-        break;
-    case UNDERGLOW_EFFECT_SCANNER:
-        zmk_rgb_underglow_effect_scanner();
-        break;
-    case UNDERGLOW_EFFECT_CENTER_OUT:
-        zmk_rgb_underglow_effect_center_out();
-        break;
-    case UNDERGLOW_EFFECT_METEOR:
-        zmk_rgb_underglow_effect_meteor();
-        break;
-    case UNDERGLOW_EFFECT_PULSE_WAVE:
-        zmk_rgb_underglow_effect_pulse_wave();
-        break;
-    case UNDERGLOW_EFFECT_ALTERNATING:
-        zmk_rgb_underglow_effect_alternating();
-        break;
-    case UNDERGLOW_EFFECT_MOVING_GRADIENT:
-        zmk_rgb_underglow_effect_moving_gradient();
-        break;
-    case UNDERGLOW_EFFECT_AURORA:
-        zmk_rgb_underglow_effect_aurora();
-        break;
-    case UNDERGLOW_EFFECT_SPARKLE:
-        zmk_rgb_underglow_effect_sparkle();
-        break;
-    case UNDERGLOW_EFFECT_FIRE:
-        zmk_rgb_underglow_effect_fire();
-        break;
-    case UNDERGLOW_EFFECT_MATRIX:
-        zmk_rgb_underglow_effect_matrix();
-        break;
-    case UNDERGLOW_EFFECT_PASTEL_FLOW:
-        zmk_rgb_underglow_effect_pastel_flow();
-        break;
-    case UNDERGLOW_EFFECT_OCEAN:
-        zmk_rgb_underglow_effect_ocean();
-        break;
-    case UNDERGLOW_EFFECT_SUNSET:
-        zmk_rgb_underglow_effect_sunset();
-        break;
-    case UNDERGLOW_EFFECT_LAVA:
-        zmk_rgb_underglow_effect_lava();
-        break;
-    case UNDERGLOW_EFFECT_FOREST:
-        zmk_rgb_underglow_effect_forest();
-        break;
-    case UNDERGLOW_EFFECT_PLASMA:
-        zmk_rgb_underglow_effect_plasma();
-        break;
-    case UNDERGLOW_EFFECT_COMET:
-        zmk_rgb_underglow_effect_comet();
-        break;
-    case UNDERGLOW_EFFECT_DUAL_COMET:
-        zmk_rgb_underglow_effect_dual_comet();
-        break;
-    case UNDERGLOW_EFFECT_DUAL_SCANNER:
-        zmk_rgb_underglow_effect_dual_scanner();
-        break;
-    case UNDERGLOW_EFFECT_EDGE_IN:
-        zmk_rgb_underglow_effect_edge_in();
-        break;
-    case UNDERGLOW_EFFECT_CENTER_GLOW:
-        zmk_rgb_underglow_effect_center_glow();
-        break;
-    case UNDERGLOW_EFFECT_RIPPLE:
-        zmk_rgb_underglow_effect_ripple();
-        break;
-    case UNDERGLOW_EFFECT_TWINKLE:
-        zmk_rgb_underglow_effect_twinkle();
-        break;
-    case UNDERGLOW_EFFECT_FIREFLIES:
-        zmk_rgb_underglow_effect_fireflies();
-        break;
-    case UNDERGLOW_EFFECT_CANDLE:
-        zmk_rgb_underglow_effect_candle();
-        break;
-    case UNDERGLOW_EFFECT_EMBERS:
-        zmk_rgb_underglow_effect_embers();
-        break;
-    case UNDERGLOW_EFFECT_SOFT_RAIN:
-        zmk_rgb_underglow_effect_soft_rain();
-        break;
-    case UNDERGLOW_EFFECT_GALAXY:
-        zmk_rgb_underglow_effect_galaxy();
-        break;
-    case UNDERGLOW_EFFECT_SHIMMER:
-        zmk_rgb_underglow_effect_shimmer();
-        break;
-    case UNDERGLOW_EFFECT_NORTHERN_LIGHTS:
-        zmk_rgb_underglow_effect_northern_lights();
-        break;
-    case UNDERGLOW_EFFECT_COLUMN_PULSE:
-        zmk_rgb_underglow_effect_column_pulse();
-        break;
-    default:
-        zmk_rgb_underglow_effect_solid();
-        break;
-    }
-
-    /* All effects write the seven representative colors. Copy the same
-     * target to the other two addresses in each column before smoothing. */
-    for (int i=EYELASH_LOGICAL_COLUMNS;i<STRIP_NUM_PIXELS;i++)
-        pixels[i]=pixels[eyelash_logical_column(i)];
+    corne_render_columns();
     int err = eyelash_flush_smoothed_frame();
     if (err < 0) {
         LOG_ERR("Failed to update the RGB strip (%d)", err);
@@ -1365,6 +448,7 @@ static int rgb_power_off_locked(int powered) {
     normal_frame_valid = false;
     memset(pixels, 0, sizeof(pixels));
     memset(smoothed_pixels, 0, sizeof(smoothed_pixels));
+        memset(column_accumulator,0,sizeof(column_accumulator));
     smoothed_pixels_initialized = true;
     if (powered > 0 && corne_strip_bus_active()) {
         int rc = led_strip_update_rgb(led_strip, smoothed_pixels, STRIP_NUM_PIXELS);
@@ -1438,7 +522,7 @@ static int rgb_reconcile_locked(void) {
     }
     if (need_renderer && !renderer_running) {
         renderer_running = true;
-        k_timer_start(&underglow_tick, K_NO_WAIT, K_MSEC(50));
+        k_timer_start(&underglow_tick, K_NO_WAIT, K_MSEC(25));
     }
     corne_rgb_reconcile_dirty = false;
     return 0;
@@ -1708,6 +792,7 @@ int zmk_rgb_underglow_overlay_suspend(void) {
         (void)rgb_reconcile_locked();
     } else {
         memset(smoothed_pixels, 0, sizeof(smoothed_pixels));
+        memset(column_accumulator,0,sizeof(column_accumulator));
         smoothed_pixels_initialized = true;
     }
     k_mutex_unlock(&rgb_rail_mutex);

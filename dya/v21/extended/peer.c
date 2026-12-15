@@ -217,6 +217,15 @@ static int peer_values(unsigned page,int32_t *v){
     else if(page==56||page==57)corne_resources_cpu(page==57,v);
     else if(page==58)corne_rgb_remote_status(v);
     else if(page==146u)corne_diag_status(v);
+    else if(page>=147u&&page<=186u){return corne_columns_get(page-147u,v);}
+    else if(page>=187u&&page<=204u){
+        for(unsigned j=0;j<4;j++){unsigned i=(page-187u)*4+j;int32_t a[3];v[j]=0;if(i<71u){int rc=corne_columns_get(40u+i,a);if(rc)return rc;v[j]=a[0];}}
+    }
+    else if(page>=205u&&page<=212u){
+        for(unsigned j=0;j<4;j++){int32_t a[3];int rc=corne_columns_get(111u+(page-205u)*4+j,a);if(rc)return rc;v[j]=a[0];}
+    }
+    else if(page>=213u&&page<=218u){return corne_columns_get(143u+page-213u,v);}
+
     else if(page>=60&&page<=73){
         unsigned i=(page-60)/2,half=(page-60)%2;
         int32_t a[CORNE_FLASH_FIELDS];if(corne_flash_get(i,false,a))return -EIO;

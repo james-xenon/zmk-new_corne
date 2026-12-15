@@ -246,6 +246,7 @@ int zmk_rgb_underglow_overlay_suspend(void) {
         (void)rgb_reconcile_locked();
     } else {
         memset(smoothed_pixels, 0, sizeof(smoothed_pixels));
+        memset(column_accumulator,0,sizeof(column_accumulator));
         smoothed_pixels_initialized = true;
     }
     k_mutex_unlock(&rgb_rail_mutex);

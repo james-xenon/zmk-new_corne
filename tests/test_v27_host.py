@@ -23,6 +23,10 @@ bool corne_activity_note_remote(void){return allowed;}
 static int peer_values(unsigned page,int32_t *v){v[0]=page;v[1]=22;v[2]=33;v[3]=44;return 0;}
 int corne_rgb_message_apply(const int32_t *v){if(result_error)return result_error;memcpy(rgb_state,v,sizeof rgb_state);persisted++;return 0;}
 int corne_v21_rgb_get(int32_t *v){memcpy(v,rgb_state,sizeof rgb_state);return 0;}
+static int32_t col_values[3];
+int corne_columns_reset(void){memset(col_values,0,sizeof(col_values));return 0;}
+int corne_columns_set(unsigned key,const int32_t *v){(void)key;memcpy(col_values,v,sizeof(col_values));return 0;}
+int corne_columns_get(unsigned key,int32_t *v){(void)key;memcpy(v,col_values,sizeof(col_values));return 0;}
 static int32_t flash_default[7]={0x123456,10,20,30,40,2,1};
 int corne_flash_message_apply(unsigned i,const int32_t *v,bool reset){
  if(result_error)return result_error;

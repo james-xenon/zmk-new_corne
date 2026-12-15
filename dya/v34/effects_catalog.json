@@ -1,0 +1,242 @@
+[
+  {
+    "id": 0,
+    "group": "static",
+    "ru": "Однотонный",
+    "en": "Solid"
+  },
+  {
+    "id": 4,
+    "group": "static",
+    "ru": "Радужная палитра",
+    "en": "Rainbow palette"
+  },
+  {
+    "id": 10,
+    "group": "static",
+    "ru": "Двухцветные столбцы",
+    "en": "Two-tone columns"
+  },
+  {
+    "id": 26,
+    "group": "static",
+    "ru": "Мягкий центр",
+    "en": "Center vignette"
+  },
+  {
+    "id": 1,
+    "group": "ambient",
+    "ru": "Дыхание",
+    "en": "Breathing"
+  },
+  {
+    "id": 2,
+    "group": "ambient",
+    "ru": "Перелив цвета",
+    "en": "Color drift"
+  },
+  {
+    "id": 16,
+    "group": "ambient",
+    "ru": "Пастельный шелк",
+    "en": "Pastel silk"
+  },
+  {
+    "id": 12,
+    "group": "ambient",
+    "ru": "Аврора",
+    "en": "Aurora"
+  },
+  {
+    "id": 17,
+    "group": "ambient",
+    "ru": "Океан",
+    "en": "Ocean swell"
+  },
+  {
+    "id": 18,
+    "group": "ambient",
+    "ru": "Закат",
+    "en": "Sunset"
+  },
+  {
+    "id": 20,
+    "group": "ambient",
+    "ru": "Лесные тени",
+    "en": "Forest shadows"
+  },
+  {
+    "id": 21,
+    "group": "ambient",
+    "ru": "Плазма",
+    "en": "Plasma"
+  },
+  {
+    "id": 33,
+    "group": "ambient",
+    "ru": "Галактика",
+    "en": "Galaxy"
+  },
+  {
+    "id": 35,
+    "group": "ambient",
+    "ru": "Северное сияние",
+    "en": "Northern lights"
+  },
+  {
+    "id": 3,
+    "group": "motion",
+    "ru": "Радужный поток",
+    "en": "Rainbow conveyor"
+  },
+  {
+    "id": 5,
+    "group": "motion",
+    "ru": "Радужная лента",
+    "en": "Rainbow ribbon"
+  },
+  {
+    "id": 6,
+    "group": "motion",
+    "ru": "Сканер",
+    "en": "Scanner"
+  },
+  {
+    "id": 7,
+    "group": "motion",
+    "ru": "Из центра наружу",
+    "en": "Center outward"
+  },
+  {
+    "id": 8,
+    "group": "motion",
+    "ru": "Метеор",
+    "en": "Meteor"
+  },
+  {
+    "id": 9,
+    "group": "motion",
+    "ru": "Волна яркости",
+    "en": "Light wave"
+  },
+  {
+    "id": 11,
+    "group": "motion",
+    "ru": "Цветовой градиент",
+    "en": "Moving gradient"
+  },
+  {
+    "id": 22,
+    "group": "motion",
+    "ru": "Комета с хвостом",
+    "en": "Comet tail"
+  },
+  {
+    "id": 23,
+    "group": "motion",
+    "ru": "Встречные кометы",
+    "en": "Crossing comets"
+  },
+  {
+    "id": 24,
+    "group": "motion",
+    "ru": "Две точки",
+    "en": "Twin scanner"
+  },
+  {
+    "id": 25,
+    "group": "motion",
+    "ru": "От краев к центру",
+    "en": "Edge inward"
+  },
+  {
+    "id": 27,
+    "group": "motion",
+    "ru": "Эхо",
+    "en": "Ripple echo"
+  },
+  {
+    "id": 32,
+    "group": "motion",
+    "ru": "Дождевые полосы",
+    "en": "Rain curtains"
+  },
+  {
+    "id": 36,
+    "group": "motion",
+    "ru": "Пульс столбцов",
+    "en": "Column pulses"
+  },
+  {
+    "id": 13,
+    "group": "organic",
+    "ru": "Искры",
+    "en": "Sparks"
+  },
+  {
+    "id": 14,
+    "group": "organic",
+    "ru": "Огонь",
+    "en": "Fire"
+  },
+  {
+    "id": 19,
+    "group": "organic",
+    "ru": "Лава",
+    "en": "Lava"
+  },
+  {
+    "id": 28,
+    "group": "organic",
+    "ru": "Мерцание звезд",
+    "en": "Twinkle"
+  },
+  {
+    "id": 29,
+    "group": "organic",
+    "ru": "Светлячки",
+    "en": "Fireflies"
+  },
+  {
+    "id": 30,
+    "group": "organic",
+    "ru": "Свечи",
+    "en": "Candlelight"
+  },
+  {
+    "id": 31,
+    "group": "organic",
+    "ru": "Тлеющие угли",
+    "en": "Embers"
+  },
+  {
+    "id": 34,
+    "group": "organic",
+    "ru": "Жемчужный блеск",
+    "en": "Pearl shimmer"
+  },
+  {
+    "id": 15,
+    "group": "sharp",
+    "ru": "Цифровые блоки",
+    "en": "Digital blocks"
+  },
+  {
+    "id": 37,
+    "group": "sharp",
+    "ru": "Шахматное переключение",
+    "en": "Checker switch"
+  },
+  {
+    "id": 38,
+    "group": "sharp",
+    "ru": "Ступенчатая погоня",
+    "en": "Step chase"
+  },
+  {
+    "id": 39,
+    "group": "sharp",
+    "ru": "Сигнальные пары",
+    "en": "Signal pairs"
+  }
+]

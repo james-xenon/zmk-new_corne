@@ -128,7 +128,9 @@ static void ws2812_request_static_sync(bool flag){syncs++;}
 struct led_rgb {uint8_t r,g,b;};
 static struct led_rgb hex_to_rgb(uint32_t v){return (struct led_rgb){v>>16,v>>8,v};}
 enum indicator_kind {LAYER};
-struct indicator_request {enum indicator_kind kind;struct led_rgb color;uint16_t fade_in_ms,hold_ms,fade_out_ms,gap_ms;uint8_t repeat_count;};
+#define CORNE_COL_FLASH_BASE 40u
+static int corne_columns_get(unsigned key,int32_t *v){(void)key;v[0]=63;v[1]=v[2]=0;return 0;}
+struct indicator_request {enum indicator_kind kind;struct led_rgb color;uint16_t fade_in_ms,hold_ms,fade_out_ms,gap_ms;uint8_t repeat_count,column_mask;bool column_mask_set;};
 '''
 WIDGET_TEST=r'''
 int main(void){int32_t v[13];corne_style_get(false,v);assert(v[0]==0xffff&&v[8]==250);assert(!corne_style_set(0,0x123456)&&syncs==1);struct led_rgb c=corne_style_color(2,(struct led_rgb){0});assert(c.r==0x12&&c.g==0x34&&c.b==0x56);assert(!corne_style_set(9,700));assert(corne_style_request(LAYER,4).hold_ms==700);int w=writes;assert(!corne_style_set(9,700)&&writes==w);assert(corne_style_set(12,0)==-ERANGE);fail=1;assert(corne_style_set(9,800)==-EIO);fail=0;assert(corne_style_request(LAYER,4).hold_ms==700);corne_style_initialized=false;assert(!corne_style_load("values",disklen,read_disk,NULL));assert(corne_style_request(LAYER,4).hold_ms==700);assert(!corne_style_reset());corne_style_get(false,v);assert(v[0]==0xffff&&v[9]==500);puts("widget: colors, timing, validation, no duplicate write, failure, reload, reset OK");}

@@ -199,6 +199,7 @@ def plan(base,role):
     require(rgb.read_bytes()==original,'V21 expected V20 RGB source')
     put(rgb,original+b'\n#include "corne_v21_rgb.inc"\n')
     add_new('rgb_api.inc',src/'corne_v21_rgb.inc')
+    put(src/'corne_columns.h',(ROOT/'dya/v34/columns.h').read_bytes())
     add_new('corne_v21.h',src/'corne_v21.h')
     add_new('watchdog.c',src/'corne_v21_watchdog.c')
     add_new('radio.c',src/'corne_v21_radio.c')

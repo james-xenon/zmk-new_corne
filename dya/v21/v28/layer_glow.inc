@@ -26,7 +26,7 @@ SETTINGS_STATIC_HANDLER_DEFINE(corne_layer_glow,"corne_layer_glow",NULL,glow_loa
 static uint32_t glow_effective(void){
     uint32_t v[32];glow_read(v);uint32_t mask=zmk_keymap_layer_state();unsigned base=zmk_keymap_layer_default();
     if(base<32u)mask|=BIT(base);
-    for(int i=31;i>=0;i--)if((mask&BIT(i))&&v[i])return v[i];
+    for(int i=31;i>=0;i--)if((mask&BIT(i))&&v[i])return v[i]|((uint32_t)i<<25);
     return 0;
 }
 static void glow_sync(bool force){
@@ -73,7 +73,7 @@ int corne_layer_glow_reset(void){
 static atomic_t glow_rx_sequence;
 void corne_glow_receive(uint32_t param,uint32_t color);
 void corne_glow_receive(uint32_t param,uint32_t color){
-    if(color!=0&&(color<CORNE_GLOW_ENABLED||color>=2u*CORNE_GLOW_ENABLED))return;
+    if(color!=0&&(!(color&CORNE_GLOW_ENABLED)||(color&0xc0000000u)))return;
     extern bool corne_activity_remote_allowed(void);if(!corne_activity_remote_allowed())return;
     uint32_t seq=param&0xffffu;atomic_val_t old;
     do{old=atomic_get(&glow_rx_sequence);uint32_t delta=(seq-((uint32_t)old&0xffffu))&0xffffu;

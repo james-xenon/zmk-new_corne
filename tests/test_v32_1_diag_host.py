@@ -109,7 +109,7 @@ int main(void){
     subprocess.run([str(p/'diag')],check=True)
  def test_rpc_and_existing_sleep_guard(self):
   rpc=(ROOT/'dya/v21/corne_v21_rpc.c').read_text()
-  self.assertIn('q.op==59||q.op==62||q.op==60||q.op==63;\n    enum zmk_activity_state',rpc)
+  self.assertIn('q.op==59||q.op==62||q.op==60||q.op==63||q.op==66;\n    enum zmk_activity_state',rpc)
   self.assertIn('corne_activity_sleep_transition()))',rpc)
   rgb=(ROOT/'patches/rgb_underglow.c').read_text()
   self.assertIn('!corne_activity_sleep_transition()',rgb)

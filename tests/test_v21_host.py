@@ -103,7 +103,7 @@ int main(void){
        assert((a&CORNE_V21_RGB_MASK)==CORNE_V21_RGB_TAG);corne_rgb_unpack(a,b,out);
        assert(!memcmp(rgb,out,sizeof(rgb)));checked++;
     }
-    rgb[1]=37;assert(!corne_rgb_valid(rgb));rgb[1]=36;rgb[6]=9;assert(!corne_rgb_valid(rgb));
+    rgb[1]=40;assert(!corne_rgb_valid(rgb));rgb[1]=36;rgb[6]=9;assert(!corne_rgb_valid(rgb));
     printf("Hold-Tap: defaults, persistence, failure, reset, sleep, immutable press snapshot OK; RGB %u round trips OK\n",checked);
     return 0;
 }

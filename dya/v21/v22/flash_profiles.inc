@@ -96,8 +96,10 @@ int corne_flash_reset(unsigned i){
 }
 static struct indicator_request corne_flash_apply(unsigned i,struct indicator_request request){
     int32_t v[CORNE_FLASH_FIELDS];corne_flash_get(i,false,v);
+    int32_t cols[3];corne_columns_get(CORNE_COL_FLASH_BASE+i,cols);
+    request.column_mask=(uint8_t)cols[0];request.column_mask_set=true;
     request.color=hex_to_rgb(v[0]);request.fade_in_ms=v[1];request.hold_ms=v[2];
-    request.fade_out_ms=v[3];request.gap_ms=v[4];request.repeat_count=v[6]?v[5]:0;
+    request.fade_out_ms=v[3];request.gap_ms=v[4];request.repeat_count=(v[6]&&cols[0])?v[5]:0;
     return request;
 }
 static bool corne_low_battery_enabled(void){int32_t v[CORNE_FLASH_FIELDS];corne_flash_get(6,false,v);return v[0];}

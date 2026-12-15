@@ -1,0 +1,24 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#define CORNE_COL_EFFECTS 40u
+#define CORNE_COL_FLASH_BASE 40u
+#define CORNE_COL_LAYER_BASE 111u
+#define CORNE_COL_CAPS_BASE 143u
+#define CORNE_COL_KEYS 149u
+static inline bool corne_columns_valid(unsigned key,const int32_t *v){
+ if(key==255u)return v[0]==0&&v[1]==0&&v[2]==0;
+ if(key<CORNE_COL_EFFECTS)return v[0]>=0&&v[0]<=2000&&v[1]>=0&&v[1]<=2000&&!v[2];
+ if(key<CORNE_COL_CAPS_BASE)return v[0]>=0&&v[0]<=63&&!v[1]&&!v[2];
+ if(key<CORNE_COL_KEYS)return v[0]>=-1&&v[0]<=0xffffff&&v[1]>=0&&v[1]<=100&&v[2]>=0&&v[2]<=3&&(v[0]>=0||(!v[1]&&!v[2]));
+ return false;
+}
+static inline void corne_columns_default(unsigned key,int32_t *v){
+ v[0]=v[1]=v[2]=0;
+ if(key<CORNE_COL_EFFECTS){if(key!=15&&key<37){v[0]=100;v[1]=175;}}
+ else if(key<CORNE_COL_CAPS_BASE)v[0]=63;
+ else if(key<CORNE_COL_KEYS)v[0]=-1;
+}
+int corne_columns_get(unsigned key,int32_t *v);
+int corne_columns_set(unsigned key,const int32_t *v);
+int corne_columns_reset(void);

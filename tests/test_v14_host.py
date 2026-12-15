@@ -92,6 +92,7 @@ static struct device bus,strip,power;
 static const struct device *led_strip=&strip,*ext_power=&power;
 struct led_rgb {uint8_t r,g,b;};
 static struct led_rgb pixels[21],smoothed_pixels[21];
+static uint16_t column_accumulator[6][3];
 static struct {bool on; struct {int b;} color;} state;
 static bool manager_started,display_idle,overlay_suspended,renderer_running,normal_frame_valid,smoothed_pixels_initialized;
 static bool transition,rail,bus_active,transition_during_wait;

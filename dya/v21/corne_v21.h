@@ -61,7 +61,7 @@ static inline bool corne_ht_valid(const struct corne_ht_values *x) {
         !((x->v[4]&CORNE_HT_RETRO) && (x->v[4]&CORNE_HT_UNDECIDED));
 }
 static inline bool corne_rgb_valid(const int32_t *v) {
-    return v[0]>=0 && v[0]<=1 && v[1]>=0 && v[1]<=36 &&
+    return v[0]>=0 && v[0]<=1 && v[1]>=0 && v[1]<=39 &&
         v[2]>=0 && v[2]<=360 && v[3]>=0 && v[3]<=100 &&
         v[4]>=0 && v[4]<=100 && v[5]>=1 && v[5]<=5 &&
         v[6]>=10 && v[6]<=100;

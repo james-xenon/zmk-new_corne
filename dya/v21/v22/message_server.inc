@@ -14,6 +14,12 @@ static int corne_message_apply(const uint8_t *p,int32_t *out){
     if(corne_recovery_pending()||!corne_activity_remote_allowed()||!corne_activity_note_remote())return -EBUSY;
     int32_t actual[CORNE_STYLE_COUNT]={0};uint8_t canonical[20];
     switch(r.kind){
+    case CORNE_CONTROL_COLUMNS:
+        rc=r.profile==255?corne_columns_reset():corne_columns_set(r.profile,r.v);
+        if(!rc&&r.profile!=255)rc=corne_columns_get(r.profile,actual);
+        if(!rc&&memcmp(actual,r.v,3*sizeof(int32_t)))rc=-EAGAIN;
+        if(!rc)rc=corne_control_encode(canonical,r.kind,r.profile,actual,0);
+        break;
     case CORNE_CONTROL_RGB:
         rc=corne_rgb_message_apply(r.v);
         if(!rc)rc=corne_v21_rgb_get(actual);

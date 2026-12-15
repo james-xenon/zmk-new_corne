@@ -131,10 +131,11 @@ int main(void){
     subprocess.run([str(p/'check')],check=True)
  def test_real_renderer_and_composed_widget(self):
   effects=(ROOT/'firmware/rgb/10_effects.inc').read_text()
-  self.assertEqual(effects.count('for (int i = 0; i < EYELASH_LOGICAL_COLUMNS; i++)'),37)
+  self.assertIn('corne_column_color(state.current_effect',effects)
   self.assertNotIn('i < STRIP_NUM_PIXELS',effects)
   rgb=(ROOT/'firmware/rgb/20_renderer_and_rail.inc').read_text()
-  self.assertIn('pixels[i]=pixels[eyelash_logical_column(i)];',rgb)
+  self.assertIn('corne_render_columns();',rgb)
+  self.assertIn('pixels[i]=(struct led_rgb){0,0,0};',effects)
   for role in ('left','right'):
    s=patch_widget(flash_widget(extend_widget((ROOT/'patches/ws2812_widget.c').read_text())),role)
    self.assertIn('#include "corne_caps_columns.inc"',s)

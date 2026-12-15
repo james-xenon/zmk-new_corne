@@ -78,7 +78,7 @@ int main(void){
  corne_glow_schedule();assert(sends==0);
  assert(!corne_layer_glow_set(0,0x112233));assert(last_color==0x01112233&&redraws==1&&sends==1);
  assert(!corne_layer_glow_set(31,0x445566));assert(sends==1);
- mask|=BIT(31);corne_glow_schedule();assert(last_color==0x01445566&&sends==2);
+ mask|=BIT(31);corne_glow_schedule();assert(last_color==(0x01445566u|(31u<<25))&&sends==2);
  failure=1;assert(corne_layer_glow_set(31,0xabcdef)==-EIO);failure=0;
  assert(!corne_layer_glow_page(1,page)&&page[15]==0x445566);
  assert(!corne_layer_glow_set(31,-1));assert(last_color==0x01112233);
