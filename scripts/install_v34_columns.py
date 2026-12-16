@@ -63,9 +63,9 @@ def patch_columns_widget(s):
 """+s[b:]
     # Caps-only composition preserves ordinary RGB on unselected columns.
     s=once(s,'static uint32_t caps_render_mask;static uint8_t caps_render_brightness[6];',
-        'static uint32_t caps_render_mask;static uint8_t caps_render_brightness[6];\\nstatic bool caps_rgb_background,caps_background_running;\\nint corne_rgb_widget_caps_write(struct led_rgb *,size_t,uint32_t,bool *);')
+        'static uint32_t caps_render_mask;static uint8_t caps_render_brightness[6];\nstatic bool caps_rgb_background,caps_background_running;\nint corne_rgb_widget_caps_write(struct led_rgb *,size_t,uint32_t,bool *);')
     s=once(s,'return corne_rgb_widget_write(output_pixels, WS2812_NUM_PIXELS);',
-        'if(caps_rgb_background)return corne_rgb_widget_caps_write(output_pixels,WS2812_NUM_PIXELS,caps_render_mask,&caps_background_running);\\n    return corne_rgb_widget_write(output_pixels, WS2812_NUM_PIXELS);')
+        'if(caps_rgb_background)return corne_rgb_widget_caps_write(output_pixels,WS2812_NUM_PIXELS,caps_render_mask,&caps_background_running);\n    return corne_rgb_widget_write(output_pixels, WS2812_NUM_PIXELS);')
     s=once(s,'int rc=flush_pixels();caps_render_mask=0;return rc;',
         """caps_rgb_background=caps_render_mask&&!(persistent_layer_cyan_enabled&&
         (any_persistent_layer_active()||atomic_get(&corne_glow_color)));

@@ -126,6 +126,10 @@ int main(void){
    self.assertIn('if(i>=6){output_pixels[i]=(struct led_rgb){0,0,0};continue;}',s)
    self.assertIn('corne_rgb_widget_write(pixels,WS2812_NUM_PIXELS)',s)
    self.assertIn('corne_fade(color,duration_ms,true)',s)
+   # V36 BuildFix: installer must emit real line breaks, not literal backslash-n.
+   self.assertNotIn(r'\n',s)
+   self.assertIn('caps_render_brightness[6];\nstatic bool caps_rgb_background,caps_background_running;\nint corne_rgb_widget_caps_write',s)
+   self.assertIn('caps_render_mask,&caps_background_running);\n    return corne_rgb_widget_write',s)
   self.assertIn('K_MSEC(25)',(ROOT/'firmware/rgb/20_renderer_and_rail.inc').read_text())
   self.assertIn('case 66:',(ROOT/'dya/v21/corne_v21_rpc.c').read_text())
 if __name__=='__main__':unittest.main()
