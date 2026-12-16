@@ -1,0 +1,28 @@
+Corne V37 — плавность с автоповтором
+
+1. В начале config/eyelash_corne.keymap добавьте:
+#include "corne_rgb_smooth_repeat.dtsi"
+
+Существующий #include "corne_rgb_smooth.h" можно оставить.
+Новые имена начинаются с corne_repeat_, чтобы не конфликтовать
+с ранее добавленными вручную repeat_rgb_smooth_up/down.
+
+2. В bindings замените только нужные назначения:
+
+&corne_repeat_rgb_smooth_down   &rgb_ug CORNE_RGB_SMOOTH_RESET   &corne_repeat_rgb_smooth_up
+
+Дополнительные назначения:
+&corne_repeat_rgb_rise_down
+&corne_repeat_rgb_rise_up
+&corne_repeat_rgb_fall_down
+&corne_repeat_rgb_fall_up
+
+Нажатие: один шаг 100 мс. Удержание: повтор через 450 мс,
+далее каждые 125 мс. Сброс без повтора.
+V37: 0–10000 мс, 0 = без сглаживания. Плавность хранится
+для текущего эффекта каждой половины. Не меняет скорость анимации.
+Соберите обе половины V37, прошейте без settings_reset.
+
+Существующий keymap в патче не заменяется. Автоповтор использует
+уже существующее поведение behavior-auto-repeat. На физическом
+устройстве и в целевой сборке новые назначения ещё не проверены.

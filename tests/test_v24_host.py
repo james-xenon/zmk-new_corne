@@ -53,7 +53,7 @@ int main(void){
     }
     int32_t fade[]={2000,0,0};assert(!corne_control_encode(p,CORNE_CONTROL_COLUMNS,39,fade,0));
     assert(!corne_control_decode(p,&r)&&r.v[0]==2000);
-    fade[0]=2001;assert(corne_control_encode(p,CORNE_CONTROL_COLUMNS,39,fade,0)==-ERANGE);
+    fade[0]=10001;assert(corne_control_encode(p,CORNE_CONTROL_COLUMNS,39,fade,0)==-ERANGE);
     int32_t rgb[]={1,39,360,100,100,5,100};
     assert(!corne_control_encode(p,CORNE_CONTROL_RGB,0,rgb,0)&&!corne_control_decode(p,&r));
     assert(!memcmp(rgb,r.v,sizeof rgb));

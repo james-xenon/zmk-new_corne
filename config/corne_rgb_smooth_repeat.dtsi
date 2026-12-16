@@ -1,0 +1,48 @@
+#include "corne_rgb_smooth.h"
+
+/ {
+    behaviors {
+        corne_repeat_rgb_smooth_down: corne_repeat_rgb_smooth_down {
+            compatible = "zmk,behavior-auto-repeat";
+            #binding-cells = <0>;
+            bindings = <&rgb_ug CORNE_RGB_SMOOTH_DOWN>;
+            delay-ms = <450>;
+            interval-ms = <125>;
+        };
+        corne_repeat_rgb_smooth_up: corne_repeat_rgb_smooth_up {
+            compatible = "zmk,behavior-auto-repeat";
+            #binding-cells = <0>;
+            bindings = <&rgb_ug CORNE_RGB_SMOOTH_UP>;
+            delay-ms = <450>;
+            interval-ms = <125>;
+        };
+        corne_repeat_rgb_rise_down: corne_repeat_rgb_rise_down {
+            compatible = "zmk,behavior-auto-repeat";
+            #binding-cells = <0>;
+            bindings = <&rgb_ug CORNE_RGB_RISE_DOWN>;
+            delay-ms = <450>;
+            interval-ms = <125>;
+        };
+        corne_repeat_rgb_rise_up: corne_repeat_rgb_rise_up {
+            compatible = "zmk,behavior-auto-repeat";
+            #binding-cells = <0>;
+            bindings = <&rgb_ug CORNE_RGB_RISE_UP>;
+            delay-ms = <450>;
+            interval-ms = <125>;
+        };
+        corne_repeat_rgb_fall_down: corne_repeat_rgb_fall_down {
+            compatible = "zmk,behavior-auto-repeat";
+            #binding-cells = <0>;
+            bindings = <&rgb_ug CORNE_RGB_FALL_DOWN>;
+            delay-ms = <450>;
+            interval-ms = <125>;
+        };
+        corne_repeat_rgb_fall_up: corne_repeat_rgb_fall_up {
+            compatible = "zmk,behavior-auto-repeat";
+            #binding-cells = <0>;
+            bindings = <&rgb_ug CORNE_RGB_FALL_UP>;
+            delay-ms = <450>;
+            interval-ms = <125>;
+        };
+    };
+};

@@ -18,7 +18,7 @@ static void col_publish(const struct corne_col_store *v){
 static int col_load(const char *name,size_t len,settings_read_cb cb,void *arg){
  struct corne_col_store v;
  if(strcmp(name,"v1")||len!=sizeof(v)||cb(arg,&v,sizeof(v))!=(ssize_t)sizeof(v)||v.reserved)return 0;
- for(unsigned i=0;i<CORNE_COL_EFFECTS;i++)if(v.fade[i][0]>2001||v.fade[i][1]>2001)return 0;
+ for(unsigned i=0;i<CORNE_COL_EFFECTS;i++)if(v.fade[i][0]>CORNE_COL_FADE_MAX+1u||v.fade[i][1]>CORNE_COL_FADE_MAX+1u)return 0;
  for(unsigned i=0;i<103;i++)if(v.masks[i]>64)return 0;
  for(unsigned i=0;i<6;i++)if(v.caps[i].rgb>0xffffff||v.caps[i].brightness>100||v.caps[i].mode>3||v.caps[i].enabled>1||v.caps[i].pad)return 0;
  col_publish(&v);return 0;

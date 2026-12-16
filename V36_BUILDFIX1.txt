@@ -1,0 +1,17 @@
+Corne V36 BuildFix1
+
+Cause: literal backslash-n sequences emitted into widget.c by
+scripts/install_v34_columns.py. Both normal firmware builds failed at line 428.
+This patch corrects the two generator strings and adds a regression test.
+
+Extract into the root of your existing zmk-new_corne repository (the one
+containing scripts/, tests/, config/). Replace the two existing files.
+Commit/push the changes and run the usual firmware build again.
+
+No changes to config/eyelash_corne.keymap, smoothing commands, firmware
+behavior, Bluetooth, power, Studio, or recovery settings.
+
+Validation: both generated widget.c variants contain zero literal
+backslash-n sequences. All 31 local host test suites passed.
+Target ARM build has not been run; the compiler may reveal other issues
+after the first fatal error is removed.

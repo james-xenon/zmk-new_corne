@@ -2,13 +2,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 #define CORNE_COL_EFFECTS 40u
+#define CORNE_COL_FADE_MAX 10000u
 #define CORNE_COL_FLASH_BASE 40u
 #define CORNE_COL_LAYER_BASE 111u
 #define CORNE_COL_CAPS_BASE 143u
 #define CORNE_COL_KEYS 149u
 static inline bool corne_columns_valid(unsigned key,const int32_t *v){
  if(key==255u)return v[0]==0&&v[1]==0&&v[2]==0;
- if(key<CORNE_COL_EFFECTS)return v[0]>=0&&v[0]<=2000&&v[1]>=0&&v[1]<=2000&&!v[2];
+ if(key<CORNE_COL_EFFECTS)return v[0]>=0&&v[0]<=(int32_t)CORNE_COL_FADE_MAX&&v[1]>=0&&v[1]<=(int32_t)CORNE_COL_FADE_MAX&&!v[2];
  if(key<CORNE_COL_CAPS_BASE)return v[0]>=0&&v[0]<=63&&!v[1]&&!v[2];
  if(key<CORNE_COL_KEYS)return v[0]>=-1&&v[0]<=0xffffff&&v[1]>=0&&v[1]<=100&&v[2]>=0&&v[2]<=3&&(v[0]>=0||(!v[1]&&!v[2]));
  return false;
@@ -32,7 +33,7 @@ static inline bool corne_smooth_adjust(unsigned key,unsigned cmd,int32_t *v){
  if(n==6){corne_columns_default(key,v);return true;}
  for(unsigned i=0;i<2;i++)if(n<2||(n<4&&i==0)||(n>=4&&i==1)){
   int32_t value=v[i]+((n&1)?-100:100);
-  v[i]=value<0?0:value>2000?2000:value;
+  v[i]=value<0?0:value>(int32_t)CORNE_COL_FADE_MAX?(int32_t)CORNE_COL_FADE_MAX:value;
  }
  return true;
 }

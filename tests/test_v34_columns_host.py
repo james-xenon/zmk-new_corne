@@ -104,7 +104,15 @@ int main(void){
  assert(!corne_columns_get(39,v)&&v[0]==0&&v[1]==0);
  for(unsigned i=0;i<32;i++)assert(!corne_columns_queue_adjust(39,CORNE_SMOOTH_CMD_FIRST));
  assert(corne_columns_queue_adjust(39,CORNE_SMOOTH_CMD_FIRST)==-ENOSPC);col_adjust_worker(NULL);
- assert(!corne_columns_get(39,v)&&v[0]==2000&&v[1]==2000);
+ assert(!corne_columns_get(39,v)&&v[0]==3200&&v[1]==3200);
+ int32_t long_fade[]={10000,9875,0};assert(!corne_columns_set(39,long_fade));
+ memset(&col_store,0,sizeof(col_store));assert(!col_load("v1",disk_len,read_stored,disk));
+ assert(!corne_columns_get(39,v)&&v[0]==10000&&v[1]==9875);
+ assert(!corne_columns_queue_adjust(39,CORNE_SMOOTH_CMD_FIRST));col_adjust_worker(NULL);
+ assert(!corne_columns_get(39,v)&&v[0]==10000&&v[1]==9975);
+ long_fade[0]=10001;assert(corne_columns_set(39,long_fade)==-ERANGE);
+ uint16_t q=0;for(unsigned i=0;i<2500;i++)q=corne_column_envelope(q,255,10000,10000);assert(q==65280);
+ for(unsigned i=0;i<2500;i++)q=corne_column_envelope(q,0,10000,10000);assert(q==0);
  transition=true;assert(corne_columns_queue_adjust(39,CORNE_SMOOTH_CMD_FIRST)==-EBUSY);assert(corne_columns_set(39,fade)==-EBUSY);
  assert(!corne_columns_reset());assert(!corne_columns_get(148,v)&&v[0]==-1);
  assert(!corne_columns_get(39,v)&&v[0]==0);

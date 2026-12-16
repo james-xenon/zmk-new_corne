@@ -174,7 +174,7 @@ def publish(build,audit,out,target,profile,commit):
     require(report["legacy_uf2_compatible"],
             "V23 exceeds UF2 0.6.0 limit. No flash artifact will be published.")
     require(report["release_budget_compatible"],
-            "V36 exceeds the 500 KiB release budget. "
+            "V37 exceeds the 500 KiB release budget. "
             f"Padded application: {report['uf2_payload_bytes']} bytes; "
             f"maximum: {RELEASE_BUDGET} bytes. "
             "No flash artifact will be published.")
