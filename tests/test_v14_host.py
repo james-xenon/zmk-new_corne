@@ -93,7 +93,7 @@ static const struct device *led_strip=&strip,*ext_power=&power;
 struct led_rgb {uint8_t r,g,b;};
 static struct led_rgb pixels[21],smoothed_pixels[21];
 static uint16_t column_accumulator[6][3];
-static struct {bool on; struct {int b;} color;} state;
+static struct {bool on; unsigned current_effect; struct {int b;} color;} state;
 static bool manager_started,display_idle,overlay_suspended,renderer_running,normal_frame_valid,smoothed_pixels_initialized;
 static bool transition,rail,bus_active,transition_during_wait;
 static int activity=ZMK_ACTIVITY_ACTIVE;
@@ -125,7 +125,11 @@ static int corne_ext_power_set_rgb(const struct device *d,bool on){
 }
 static int led_strip_update_rgb(const struct device *d,struct led_rgb *p,size_t n){assert(rail&&bus_active);writes++;return fail_frame?-EIO:0;}
 static void k_sleep(int ms){assert(ms==50);assert(rail);waits++;last_wait=++sequence;if(transition_during_wait)transition=true;}
-''' .replace('ROLE',str(int(right))) + between(s,'static bool rgb_brightness_is_zero','static int eyelash_flush_smoothed_frame')+between(s,'static bool rgb_display_allowed_locked','\n#if IS_ENABLED(CONFIG_SETTINGS)')+r'''
+#define BIT(i) (1u<<(i))
+void corne_caps_rgb_changed(void){}
+static void corne_render_columns(void){for(unsigned i=0;i<6;i++)pixels[i]=(struct led_rgb){10,20,30};}
+static int corne_columns_get(unsigned key,int32_t *v){v[0]=v[1]=v[2]=0;return 0;}
+''' .replace('ROLE',str(int(right))) + (P.parent/'dya/v34/column_engine.h').read_text().replace('#pragma once','') + between(s,'static bool rgb_brightness_is_zero','static int eyelash_flush_smoothed_frame')+between(s,'static bool rgb_display_allowed_locked','\n#if IS_ENABLED(CONFIG_SETTINGS)')+r'''
 int main(void){
  assert(rgb_reconcile_locked()==0&&ons==0);
  manager_started=true;assert(rgb_reconcile_locked()==0&&!rail&&!bus_active&&ons==0);
@@ -137,6 +141,14 @@ int main(void){
  assert(last_on<last_wait&&last_wait<last_resume&&waits==1);
  assert(rgb_reconcile_locked()==0&&ons==1&&waits==1);
  overlay_suspended=true;assert(rgb_reconcile_locked()==0&&rail&&ons==1&&!renderer_running);
+ struct led_rgb frame[21]={{255,0,0},{0,255,0}};bool bg=false;
+ assert(!corne_rgb_widget_caps_write(frame,21,3,&bg)&&bg);
+ assert(frame[0].r==255&&frame[1].g==255&&frame[2].r==10&&frame[2].g==20&&frame[5].b==30);
+ assert(frame[6].r==0&&ons==1&&!renderer_running);
+ state.on=false;memset(frame,0,sizeof(frame));frame[0].r=255;
+ assert(!corne_rgb_widget_caps_write(frame,21,1,&bg)&&!bg&&frame[0].r==255&&frame[2].r==0);
+ state.on=true;
+
  overlay_suspended=false;assert(rgb_reconcile_locked()==0&&rail&&ons==1&&renderer_running);
  overlay_suspended=true;state.on=false;assert(rgb_reconcile_locked()==0&&rail&&ons==1);
  overlay_suspended=false;assert(rgb_reconcile_locked()==0&&!rail&&ons==1);

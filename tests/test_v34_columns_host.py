@@ -25,6 +25,11 @@ static int k_spin_lock(struct k_spinlock *s){(void)s;return 0;}
 static void k_spin_unlock(struct k_spinlock*s,int k){(void)s;(void)k;}
 #define K_MUTEX_DEFINE(n) static int n
 #define K_FOREVER 0
+struct k_work{int unused;};
+#define K_WORK_DELAYABLE_DEFINE(n,fn) static struct k_work n
+#define K_MSEC(n) (n)
+static int k_work_schedule(struct k_work*w,int ms){(void)w;assert(ms==150);return 0;}
+#define LOG_WRN(...) ((void)0)
 static void k_mutex_lock(int*m,int t){(void)t;assert(!*m);*m=1;}
 static void k_mutex_unlock(int*m){assert(*m);*m=0;}
 static bool initialized=true,transition;
@@ -89,7 +94,18 @@ int main(void){
  assert(corne_columns_set(149,cap)==-ERANGE);
  assert(corne_columns_set(143,mask)==0); // RGB color 5, 0% brightness, solid
  int32_t invalid[]={64,0,0};assert(corne_columns_set(40,invalid)==-ERANGE);
- transition=true;assert(corne_columns_set(39,fade)==-EBUSY);
+ int before=writes;
+ assert(!corne_columns_queue_adjust(39,CORNE_SMOOTH_CMD_FIRST));
+ assert(!corne_columns_queue_adjust(39,CORNE_SMOOTH_CMD_FIRST+2));
+ assert(!corne_columns_queue_adjust(39,CORNE_SMOOTH_CMD_FIRST+5));
+ assert(writes==before);col_adjust_worker(NULL);
+ assert(writes==before+1);assert(!corne_columns_get(39,v)&&v[0]==625&&v[1]==950);
+ assert(!corne_columns_queue_adjust(39,CORNE_SMOOTH_CMD_LAST));col_adjust_worker(NULL);
+ assert(!corne_columns_get(39,v)&&v[0]==0&&v[1]==0);
+ for(unsigned i=0;i<32;i++)assert(!corne_columns_queue_adjust(39,CORNE_SMOOTH_CMD_FIRST));
+ assert(corne_columns_queue_adjust(39,CORNE_SMOOTH_CMD_FIRST)==-ENOSPC);col_adjust_worker(NULL);
+ assert(!corne_columns_get(39,v)&&v[0]==2000&&v[1]==2000);
+ transition=true;assert(corne_columns_queue_adjust(39,CORNE_SMOOTH_CMD_FIRST)==-EBUSY);assert(corne_columns_set(39,fade)==-EBUSY);
  assert(!corne_columns_reset());assert(!corne_columns_get(148,v)&&v[0]==-1);
  assert(!corne_columns_get(39,v)&&v[0]==0);
  printf("Stored bytes: %zu\n",sizeof(col_store));return 0;

@@ -279,6 +279,13 @@ int zmk_rgb_underglow_widget_set_idle(bool off) {
     return rc;
 }
 
+int corne_rgb_adjust_smoothing(unsigned command);
+int corne_rgb_adjust_smoothing(unsigned command) {
+    k_mutex_lock(&rgb_rail_mutex,K_FOREVER);
+    unsigned effect=state.current_effect;
+    k_mutex_unlock(&rgb_rail_mutex);
+    return corne_columns_queue_adjust(effect,command);
+}
 int zmk_rgb_underglow_calc_effect(int direction) {
     const int count = sizeof(eyelash_effect_cycle_order) / sizeof(eyelash_effect_cycle_order[0]);
     int current_index = 0;

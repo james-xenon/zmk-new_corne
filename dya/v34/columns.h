@@ -22,3 +22,18 @@ static inline void corne_columns_default(unsigned key,int32_t *v){
 int corne_columns_get(unsigned key,int32_t *v);
 int corne_columns_set(unsigned key,const int32_t *v);
 int corne_columns_reset(void);
+
+/* V36: global RGB behavior commands, each half adjusts its current effect. */
+#define CORNE_SMOOTH_CMD_FIRST 0x43534601u
+#define CORNE_SMOOTH_CMD_LAST  0x43534607u
+static inline bool corne_smooth_adjust(unsigned key,unsigned cmd,int32_t *v){
+ if(key>=CORNE_COL_EFFECTS||cmd<CORNE_SMOOTH_CMD_FIRST||cmd>CORNE_SMOOTH_CMD_LAST)return false;
+ unsigned n=cmd-CORNE_SMOOTH_CMD_FIRST;
+ if(n==6){corne_columns_default(key,v);return true;}
+ for(unsigned i=0;i<2;i++)if(n<2||(n<4&&i==0)||(n>=4&&i==1)){
+  int32_t value=v[i]+((n&1)?-100:100);
+  v[i]=value<0?0:value>2000?2000:value;
+ }
+ return true;
+}
+int corne_columns_queue_adjust(unsigned key,unsigned cmd);

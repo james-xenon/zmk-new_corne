@@ -347,7 +347,7 @@ static void corne_off_retry_handler(struct k_work *work) {
     k_mutex_unlock(&rgb_rail_mutex);
 }
 
-static int eyelash_flush_smoothed_frame(void) {
+static void eyelash_update_smoothed_frame(void) {
     if (!smoothed_pixels_initialized) {
         for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
             smoothed_pixels[i] = (struct led_rgb){r : 0, g : 0, b : 0};
@@ -369,6 +369,9 @@ static int eyelash_flush_smoothed_frame(void) {
     }
     for(unsigned i=6;i<STRIP_NUM_PIXELS;i++)smoothed_pixels[i]=(struct led_rgb){0,0,0};
 
+}
+static int eyelash_flush_smoothed_frame(void) {
+    eyelash_update_smoothed_frame();
     uint32_t generation = corne_ext_power_generation(ext_power);
     int64_t now = k_uptime_get();
     if (normal_frame_valid && generation == last_normal_generation &&
@@ -539,6 +542,10 @@ static int rgb_reconcile_locked(void) {
         k_timer_start(&underglow_tick, K_NO_WAIT, K_MSEC(25));
     }
     corne_rgb_reconcile_dirty = false;
+    if(overlay_suspended){
+        extern void corne_caps_rgb_changed(void);
+        corne_caps_rgb_changed();
+    }
     return 0;
 }
 
@@ -552,6 +559,27 @@ int corne_rgb_widget_write(struct led_rgb *frame, size_t count) {
     if (rgb_display_allowed_locked() && overlay_suspended &&
         ext_power_get(ext_power) > 0 && corne_strip_bus_active()) {
         rc = led_strip_update_rgb(led_strip, frame, count);
+    }
+    k_mutex_unlock(&rgb_rail_mutex);
+    return rc;
+}
+
+/* Caps-only composition: the widget still owns the rail and strip. The
+ * RGB mutex protects the existing animation phase and smoothing buffers. */
+int corne_rgb_widget_caps_write(struct led_rgb *frame,size_t count,uint32_t mask,bool *background);
+int corne_rgb_widget_caps_write(struct led_rgb *frame,size_t count,uint32_t mask,bool *background) {
+    k_mutex_lock(&rgb_rail_mutex,K_FOREVER);
+    *background=false;
+    int rc=-EBUSY;
+    if(count==STRIP_NUM_PIXELS&&rgb_display_allowed_locked()&&overlay_suspended&&
+       ext_power_get(ext_power)>0&&corne_strip_bus_active()){
+        if(state.on&&!rgb_brightness_is_zero()&&(mask&63u)!=63u){
+            corne_render_columns();
+            eyelash_update_smoothed_frame();
+            for(unsigned i=0;i<6;i++)if(!(mask&BIT(i)))frame[i]=smoothed_pixels[i];
+            *background=true;
+        }
+        rc=led_strip_update_rgb(led_strip,frame,count);
     }
     k_mutex_unlock(&rgb_rail_mutex);
     return rc;
@@ -839,6 +867,13 @@ int zmk_rgb_underglow_widget_set_idle(bool off) {
     return rc;
 }
 
+int corne_rgb_adjust_smoothing(unsigned command);
+int corne_rgb_adjust_smoothing(unsigned command) {
+    k_mutex_lock(&rgb_rail_mutex,K_FOREVER);
+    unsigned effect=state.current_effect;
+    k_mutex_unlock(&rgb_rail_mutex);
+    return corne_columns_queue_adjust(effect,command);
+}
 int zmk_rgb_underglow_calc_effect(int direction) {
     const int count = sizeof(eyelash_effect_cycle_order) / sizeof(eyelash_effect_cycle_order[0]);
     int current_index = 0;

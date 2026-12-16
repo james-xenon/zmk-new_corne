@@ -347,7 +347,7 @@ static void corne_off_retry_handler(struct k_work *work) {
     k_mutex_unlock(&rgb_rail_mutex);
 }
 
-static int eyelash_flush_smoothed_frame(void) {
+static void eyelash_update_smoothed_frame(void) {
     if (!smoothed_pixels_initialized) {
         for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
             smoothed_pixels[i] = (struct led_rgb){r : 0, g : 0, b : 0};
@@ -369,6 +369,9 @@ static int eyelash_flush_smoothed_frame(void) {
     }
     for(unsigned i=6;i<STRIP_NUM_PIXELS;i++)smoothed_pixels[i]=(struct led_rgb){0,0,0};
 
+}
+static int eyelash_flush_smoothed_frame(void) {
+    eyelash_update_smoothed_frame();
     uint32_t generation = corne_ext_power_generation(ext_power);
     int64_t now = k_uptime_get();
     if (normal_frame_valid && generation == last_normal_generation &&

@@ -135,6 +135,10 @@ static int rgb_reconcile_locked(void) {
         k_timer_start(&underglow_tick, K_NO_WAIT, K_MSEC(25));
     }
     corne_rgb_reconcile_dirty = false;
+    if(overlay_suspended){
+        extern void corne_caps_rgb_changed(void);
+        corne_caps_rgb_changed();
+    }
     return 0;
 }
 
@@ -148,6 +152,27 @@ int corne_rgb_widget_write(struct led_rgb *frame, size_t count) {
     if (rgb_display_allowed_locked() && overlay_suspended &&
         ext_power_get(ext_power) > 0 && corne_strip_bus_active()) {
         rc = led_strip_update_rgb(led_strip, frame, count);
+    }
+    k_mutex_unlock(&rgb_rail_mutex);
+    return rc;
+}
+
+/* Caps-only composition: the widget still owns the rail and strip. The
+ * RGB mutex protects the existing animation phase and smoothing buffers. */
+int corne_rgb_widget_caps_write(struct led_rgb *frame,size_t count,uint32_t mask,bool *background);
+int corne_rgb_widget_caps_write(struct led_rgb *frame,size_t count,uint32_t mask,bool *background) {
+    k_mutex_lock(&rgb_rail_mutex,K_FOREVER);
+    *background=false;
+    int rc=-EBUSY;
+    if(count==STRIP_NUM_PIXELS&&rgb_display_allowed_locked()&&overlay_suspended&&
+       ext_power_get(ext_power)>0&&corne_strip_bus_active()){
+        if(state.on&&!rgb_brightness_is_zero()&&(mask&63u)!=63u){
+            corne_render_columns();
+            eyelash_update_smoothed_frame();
+            for(unsigned i=0;i<6;i++)if(!(mask&BIT(i)))frame[i]=smoothed_pixels[i];
+            *background=true;
+        }
+        rc=led_strip_update_rgb(led_strip,frame,count);
     }
     k_mutex_unlock(&rgb_rail_mutex);
     return rc;

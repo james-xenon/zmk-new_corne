@@ -40,7 +40,12 @@ static struct active_hold_tap *store_hold_tap(''')
 def rgb_behavior(s):
     s=once(s,'#include <zmk/rgb_underglow.h>','#include <zmk/rgb_underglow.h>\n#include "../corne_v21.h"')
     anchor='static int on_keymap_binding_pressed(struct zmk_behavior_binding *binding,\n                                     struct zmk_behavior_binding_event event) {'
+    s=once(s,'static const struct behavior_parameter_value_metadata no_arg_values[] = {','static const struct behavior_parameter_value_metadata no_arg_values[] = {\n    {.display_name = "Smoothing +100 ms", .type = BEHAVIOR_PARAMETER_VALUE_TYPE_VALUE, .value = 0x43534601u},\n    {.display_name = "Smoothing -100 ms", .type = BEHAVIOR_PARAMETER_VALUE_TYPE_VALUE, .value = 0x43534602u},\n    {.display_name = "Rise +100 ms", .type = BEHAVIOR_PARAMETER_VALUE_TYPE_VALUE, .value = 0x43534603u},\n    {.display_name = "Rise -100 ms", .type = BEHAVIOR_PARAMETER_VALUE_TYPE_VALUE, .value = 0x43534604u},\n    {.display_name = "Fall +100 ms", .type = BEHAVIOR_PARAMETER_VALUE_TYPE_VALUE, .value = 0x43534605u},\n    {.display_name = "Fall -100 ms", .type = BEHAVIOR_PARAMETER_VALUE_TYPE_VALUE, .value = 0x43534606u},\n    {.display_name = "Restore effect smoothing", .type = BEHAVIOR_PARAMETER_VALUE_TYPE_VALUE, .value = 0x43534607u},')
     return once(s,anchor,anchor+'''
+    if(binding->param1>=0x43534601u&&binding->param1<=0x43534607u){
+        extern int corne_rgb_adjust_smoothing(unsigned command);
+        return corne_rgb_adjust_smoothing(binding->param1);
+    }
 #if !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
     if (binding->param1 == CORNE_V21_POLICY_TAG) {
         extern bool corne_activity_remote_allowed(void);

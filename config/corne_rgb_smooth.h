@@ -1,0 +1,9 @@
+#pragma once
+/* V36: use with &rgb_ug. Each command has two binding cells. */
+#define CORNE_RGB_SMOOTH_UP 0x43534601 0
+#define CORNE_RGB_SMOOTH_DOWN 0x43534602 0
+#define CORNE_RGB_RISE_UP 0x43534603 0
+#define CORNE_RGB_RISE_DOWN 0x43534604 0
+#define CORNE_RGB_FALL_UP 0x43534605 0
+#define CORNE_RGB_FALL_DOWN 0x43534606 0
+#define CORNE_RGB_SMOOTH_RESET 0x43534607 0

@@ -25,6 +25,13 @@ static bool corne_caps_visible(void){
 }
 static void caps_animation_work_fn(struct k_work *work);
 K_WORK_DELAYABLE_DEFINE(caps_animation_work,caps_animation_work_fn);
+/* Called under RGB mutex: schedule only, never acquire the widget mutex. */
+void corne_caps_rgb_changed(void);
+void corne_caps_rgb_changed(void){
+    if(initialized&&corne_caps_visible()&&!display_is_idle()&&
+       !corne_activity_sleep_transition()&&atomic_get(&activity_active))
+        (void)k_work_schedule(&caps_animation_work,K_MSEC(25));
+}
 static void caps_animation_work_fn(struct k_work *work){
     ARG_UNUSED(work);
     /* No idle refresh, rail lease or sleep cancellation from the animation timer. */
