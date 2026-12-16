@@ -559,9 +559,9 @@ layers:
   - '&ws2812_wdg 1'
   - '&ws2812_wdg 2'
   - OUT BLE
-  - {t: '$$mdi:minus-circle-outline$$', type: none}
-  - {t: '$$mdi:minus-circle-outline$$', type: none}
-  - {t: '$$mdi:minus-circle-outline$$', type: none}
+  - 0x43534602 0
+  - 0x43534607 0
+  - 0x43534601 0
   - $$mdi:brightness-7$$
   - $$mdi:brightness-5$$
   - '&repeat_rgb_hud'
