@@ -131,7 +131,7 @@ int main(void){
     subprocess.run([str(p/'check')],check=True)
  def test_real_renderer_and_composed_widget(self):
   effects=(ROOT/'firmware/rgb/10_effects.inc').read_text()
-  self.assertIn('corne_column_color(state.current_effect',effects)
+  self.assertIn('corne_column_color_mode(state.current_effect',effects)
   self.assertNotIn('i < STRIP_NUM_PIXELS',effects)
   rgb=(ROOT/'firmware/rgb/20_renderer_and_rail.inc').read_text()
   self.assertIn('corne_render_columns();',rgb)

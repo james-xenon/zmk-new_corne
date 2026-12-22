@@ -124,7 +124,7 @@ static const struct device *led_strip;
 
 static struct led_rgb pixels[STRIP_NUM_PIXELS];
 
-/* Target frame, Q8.8 channel slew, then wire RGB. Rise/fall are
+/* Target frame, independent LED brightness ramp, then wire RGB. Rise/fall are
  * selected independently for each effect; the persisted RGB state is unchanged. */
 static struct led_rgb smoothed_pixels[STRIP_NUM_PIXELS];
 static bool smoothed_pixels_initialized;
@@ -187,51 +187,53 @@ static inline int cc_paint(int h,int s,int b,int level){int rgb=cc_hsv(h,s,100);
  return (cc_divi(((rgb>>16)&255)*scale+50000,100000)<<16)|
         (cc_divi(((rgb>>8)&255)*scale+50000,100000)<<8)|
         cc_divi((rgb&255)*scale+50000,100000);}
-static inline uint32_t corne_column_color(unsigned effect,int h,int s,int b,int p,int c){
+static inline int cc_gate_paint(int h,int s,int b,int level,int threshold,int hard){return cc_paint(h,s,b,hard?(level>=threshold?1000:0):level);}
+static inline uint32_t corne_column_color_mode(unsigned effect,int h,int s,int b,int p,int c,int hard){
  switch(effect){
  case 0: return cc_hsv(h,s,b);
- case 1: return cc_paint(h,s,b,80+cc_divi(920*cc_wave(p),1000));
+ case 1: return cc_gate_paint(h,s,b,80+cc_divi(920*cc_wave(p),1000),540,hard);
  case 2: return cc_hsv(h+cc_divi(360*p,65536),s,b);
  case 3: return cc_hsv(h+60*c+cc_divi(360*p,65536),s,b);
  case 4: return cc_hsv(h+60*c,s,b);
- case 5: return cc_paint(h+cc_divi(360*p,65536)+c*45,s,b,250+cc_divi(750*cc_wave(p-c*10923),1000));
- case 6: return cc_paint(h,s,b,100+cc_divi(900*cc_peak(c*1000,cc_divi(5000*cc_triangle(p),1000),1700),1000));
- case 7: return cc_paint(h,s,b,70+cc_divi(930*cc_peak(cc_absint(2*c-5)*500,cc_divi(6000*p,65536)-1750,1450),1000));
- case 8: return cc_paint(h,s,b,cc_divi(1000*cc_trail(c,p,4000,28000),1000));
- case 9: return cc_paint(h,s,b,100+cc_divi(900*cc_wave(p-c*10923),1000));
+ case 5: return cc_gate_paint(h+cc_divi(360*p,65536)+c*45,s,b,250+cc_divi(750*cc_wave(p-c*10923),1000),625,hard);
+ case 6: return cc_gate_paint(h,s,b,100+cc_divi(900*cc_peak(c*1000,cc_divi(5000*cc_triangle(p),1000),1700),1000),550,hard);
+ case 7: return cc_gate_paint(h,s,b,70+cc_divi(930*cc_peak(cc_absint(2*c-5)*500,cc_divi(6000*p,65536)-1750,1450),1000),535,hard);
+ case 8: return cc_gate_paint(h,s,b,cc_divi(1000*cc_trail(c,p,4000,28000),1000),500,hard);
+ case 9: return cc_gate_paint(h,s,b,100+cc_divi(900*cc_wave(p-c*10923),1000),550,hard);
  case 10: return cc_hsv(h+120*(c%2),s,b);
  case 11: return cc_hsv(h+cc_divi(120*cc_wave(p+c*6500),1000)-60,s,b);
- case 12: return cc_paint(h+cc_divi(130*cc_wave(p+c*8100),1000)-65,s,b,220+cc_divi(780*cc_wave(p*2-c*5900),1000));
- case 13: return cc_paint(h+cc_divi(50*cc_noise(p,c,41),1000),cc_divi(s*80,100),b,140+cc_divi(860*cc_peak(cc_noise(p,c,43),1000,200),1000));
- case 14: return cc_paint(h-160+cc_divi(48*cc_noise(p,c,47),1000),s,b,400+cc_divi(600*cc_noise(p,c,49),1000));
- case 15: return cc_paint(h+120*(c%2),s,b,cc_hashint(cc_divi(p,8192),c,97)%3==0?1000:0);
- case 16: return cc_paint(h+cc_divi(80*cc_wave(p+c*7000),1000),cc_divi(s*45,100),b,620+cc_divi(380*cc_wave(p*2+c*3800),1000));
- case 17: return cc_paint(h+195+cc_divi(45*cc_wave(p+c*4900),1000)-160,s,b,180+cc_divi(820*cc_wave(p-c*7200),1000));
- case 18: return cc_paint(h-160+cc_divi(65*c,5)+cc_divi(28*cc_wave(p),1000),s,b,700+cc_divi(300*cc_wave(p+c*2500),1000));
- case 19: return cc_paint(h-160+cc_divi(25*cc_wave(p+c*9000),1000),s,b,180+cc_divi(820*cc_wave(p-c*6000)*cc_wave(p+c*4000),1000000));
- case 20: return cc_paint(h-160+90+cc_divi(55*cc_noise(p,c,13),1000),s,b,210+cc_divi(790*cc_noise(p,c,19),1000));
- case 21: return cc_paint(h+cc_divi(160*cc_wave(p*2+c*8500),1000),s,b,cc_divi(cc_wave(p+c*11000)+cc_wave(p*3-c*6000),2));
- case 22: return cc_paint(h+cc_divi(75*cc_trail(c,p,0,44000),1000),s,b,cc_trail(c,p,0,44000));
- case 23: return cc_paint(h+cc_divi(160*cc_trail(5-c,p,15000,18000),1000),s,b,cc_maxint(cc_trail(c,p,0,18000),cc_trail(5-c,p,15000,18000)));
- case 24: return cc_paint(h+90*(c>=3?1:0),s,b,80+cc_divi(920*cc_peak((c%3)*1000,cc_divi(2000*cc_triangle(p),1000),900),1000));
- case 25: return cc_paint(h,s,b,80+cc_divi(920*cc_peak((5-cc_absint(2*c-5))*500,cc_divi(6000*p,65536)-1750,1300),1000));
+ case 12: return cc_gate_paint(h+cc_divi(130*cc_wave(p+c*8100),1000)-65,s,b,220+cc_divi(780*cc_wave(p*2-c*5900),1000),610,hard);
+ case 13: return cc_gate_paint(h+cc_divi(50*cc_noise(p,c,41),1000),cc_divi(s*80,100),b,140+cc_divi(860*cc_peak(cc_noise(p,c,43),1000,200),1000),570,hard);
+ case 14: return cc_gate_paint(h-160+cc_divi(48*cc_noise(p,c,47),1000),s,b,400+cc_divi(600*cc_noise(p,c,49),1000),700,hard);
+ case 15: return cc_gate_paint(h+120*(c%2),s,b,cc_hashint(cc_divi(p,8192),c,97)%3==0?1000:0,500,hard);
+ case 16: return cc_gate_paint(h+cc_divi(80*cc_wave(p+c*7000),1000),cc_divi(s*45,100),b,620+cc_divi(380*cc_wave(p*2+c*3800),1000),810,hard);
+ case 17: return cc_gate_paint(h+195+cc_divi(45*cc_wave(p+c*4900),1000)-160,s,b,180+cc_divi(820*cc_wave(p-c*7200),1000),590,hard);
+ case 18: return cc_gate_paint(h-160+cc_divi(65*c,5)+cc_divi(28*cc_wave(p),1000),s,b,700+cc_divi(300*cc_wave(p+c*2500),1000),850,hard);
+ case 19: return cc_gate_paint(h-160+cc_divi(25*cc_wave(p+c*9000),1000),s,b,180+cc_divi(820*cc_wave(p-c*6000)*cc_wave(p+c*4000),1000000),380,hard);
+ case 20: return cc_gate_paint(h-160+90+cc_divi(55*cc_noise(p,c,13),1000),s,b,210+cc_divi(790*cc_noise(p,c,19),1000),605,hard);
+ case 21: return cc_gate_paint(h+cc_divi(160*cc_wave(p*2+c*8500),1000),s,b,cc_divi(cc_wave(p+c*11000)+cc_wave(p*3-c*6000),2),500,hard);
+ case 22: return cc_gate_paint(h+cc_divi(75*cc_trail(c,p,0,44000),1000),s,b,cc_trail(c,p,0,44000),500,hard);
+ case 23: return cc_gate_paint(h+cc_divi(160*cc_trail(5-c,p,15000,18000),1000),s,b,cc_maxint(cc_trail(c,p,0,18000),cc_trail(5-c,p,15000,18000)),500,hard);
+ case 24: return cc_gate_paint(h+90*(c>=3?1:0),s,b,80+cc_divi(920*cc_peak((c%3)*1000,cc_divi(2000*cc_triangle(p),1000),900),1000),540,hard);
+ case 25: return cc_gate_paint(h,s,b,80+cc_divi(920*cc_peak((5-cc_absint(2*c-5))*500,cc_divi(6000*p,65536)-1750,1300),1000),540,hard);
  case 26: return cc_paint(h,s,b,1000-140*cc_absint(2*c-5));
- case 27: return cc_paint(h+cc_divi(50*cc_wave(p*2-cc_absint(2*c-5)*7200),1000),s,b,cc_divi(cc_wave(p*2-cc_absint(2*c-5)*7200)*cc_wave(p),1000));
- case 28: return cc_paint(h+20*c,cc_divi(s*60,100),b,80+cc_divi(920*cc_wave(p*2+c*c*7300)*cc_wave(p+c*13300),1000000));
- case 29: return cc_paint(h-160+65+cc_divi(35*cc_wave(p+c*9200),1000),s,b,60+cc_divi(940*cc_peak(c*1000,cc_divi(5000*cc_wave(p),1000),1050)*cc_wave(p*3),1000000));
- case 30: return cc_paint(h-160+25+cc_divi(13*cc_noise(p,0,67),1000),s,b,620+cc_divi(380*cc_noise(p,0,69),1000));
- case 31: return cc_paint(h-160+cc_divi(24*cc_noise(p,c,73),1000),s,b,90+cc_divi(910*cc_noise(p,c,79)*cc_noise(p,c,83),1000000));
- case 32: return cc_paint(h-160+190+cc_divi(25*cc_noise(p,c,37),1000),s,b,80+cc_divi(920*cc_peak(c*1000,cc_divi(8200*p,65536)-1600,1300)*cc_noise(p,c,39),1000000));
- case 33: return cc_paint(h+85+cc_divi(110*cc_wave(p+c*9200),1000),s,b,180+cc_divi(600*cc_wave(p-c*7300)+220*cc_noise(p,c,71),1000));
- case 34: return cc_paint(h+cc_divi(35*cc_wave(p+c*6100),1000),cc_divi(s*35,100),b,450+cc_divi(550*cc_peak(cc_wave(p*3-c*9700),1000,350),1000));
- case 35: return cc_paint(h-160+100+cc_divi(100*cc_wave(p*3-c*12000),1000),s,b,100+cc_divi(900*cc_wave(p+c*10500)*cc_wave(p*2+c*2100),1000000));
- case 36: return cc_paint(h,s,b,cc_divi(cc_wave(p-c*10923)*cc_wave(p-c*10923),1000));
+ case 27: return cc_gate_paint(h+cc_divi(50*cc_wave(p*2-cc_absint(2*c-5)*7200),1000),s,b,cc_divi(cc_wave(p*2-cc_absint(2*c-5)*7200)*cc_wave(p),1000),250,hard);
+ case 28: return cc_gate_paint(h+20*c,cc_divi(s*60,100),b,80+cc_divi(920*cc_wave(p*2+c*c*7300)*cc_wave(p+c*13300),1000000),310,hard);
+ case 29: return cc_gate_paint(h-160+65+cc_divi(35*cc_wave(p+c*9200),1000),s,b,60+cc_divi(940*cc_peak(c*1000,cc_divi(5000*cc_wave(p),1000),1050)*cc_wave(p*3),1000000),280,hard);
+ case 30: return cc_gate_paint(h-160+25+cc_divi(13*cc_noise(p,0,67),1000),s,b,620+cc_divi(380*cc_noise(p,0,69),1000),810,hard);
+ case 31: return cc_gate_paint(h-160+cc_divi(24*cc_noise(p,c,73),1000),s,b,90+cc_divi(910*cc_noise(p,c,79)*cc_noise(p,c,83),1000000),320,hard);
+ case 32: return cc_gate_paint(h-160+190+cc_divi(25*cc_noise(p,c,37),1000),s,b,80+cc_divi(920*cc_peak(c*1000,cc_divi(8200*p,65536)-1600,1300)*cc_noise(p,c,39),1000000),300,hard);
+ case 33: return cc_gate_paint(h+85+cc_divi(110*cc_wave(p+c*9200),1000),s,b,180+cc_divi(600*cc_wave(p-c*7300)+220*cc_noise(p,c,71),1000),590,hard);
+ case 34: return cc_gate_paint(h+cc_divi(35*cc_wave(p+c*6100),1000),cc_divi(s*35,100),b,450+cc_divi(550*cc_peak(cc_wave(p*3-c*9700),1000,350),1000),725,hard);
+ case 35: return cc_gate_paint(h-160+100+cc_divi(100*cc_wave(p*3-c*12000),1000),s,b,100+cc_divi(900*cc_wave(p+c*10500)*cc_wave(p*2+c*2100),1000000),325,hard);
+ case 36: return cc_gate_paint(h,s,b,cc_divi(cc_wave(p-c*10923)*cc_wave(p-c*10923),1000),350,hard);
  case 37: return cc_paint(h+180*((c+cc_divi(p,16384))%2),s,b,1000);
- case 38: return cc_paint(h,s,b,c==cc_divi(p*6,65536)?1000:0);
- case 39: return cc_paint(h+120*cc_divi(c,2),s,b,cc_divi(c,2)==cc_divi(p*3,65536)?1000:0);
+ case 38: return cc_gate_paint(h,s,b,c==cc_divi(p*6,65536)?1000:0,500,hard);
+ case 39: return cc_gate_paint(h+120*cc_divi(c,2),s,b,cc_divi(c,2)==cc_divi(p*3,65536)?1000:0,500,hard);
  default: return cc_hsv(h,s,b);
  }
 }
+static inline uint32_t corne_column_color(unsigned effect,int h,int s,int b,int p,int c){return corne_column_color_mode(effect,h,s,b,p,c,0);}
 static inline uint16_t corne_column_slew(uint16_t current,unsigned target,unsigned rise,unsigned fall){
  int desired=(int)target*256;int d=desired-current;
  unsigned ms=d>=0?rise:fall;
@@ -254,13 +256,42 @@ static inline uint16_t corne_column_envelope(uint16_t current,unsigned target,un
  if(step>=distance)return (uint16_t)desired;
  return (uint16_t)((int)current+(delta>=0?(int)step:-(int)step));
 }
+/* V39: independent brightness envelope, not RGB channel interpolation.
+ * The source waveform supplies on/off targets. Color is retained while
+ * fading out; a hue change at equal brightness never restarts the ramp.
+ * One tick = 25 ms. Duration is rounded up to the next rendered frame. */
+struct corne_led_fade {
+ uint16_t level,start,target,elapsed,duration;
+ uint8_t r,g,b,peak;
+};
+static inline uint32_t corne_led_fade_tick(struct corne_led_fade *f,uint32_t rgb,unsigned rise,unsigned fall){
+ unsigned r=(rgb>>16)&255u,g=(rgb>>8)&255u,b=rgb&255u;
+ unsigned peak=r>g?r:g; if(b>peak)peak=b;
+ unsigned desired=peak*256u;
+ if(peak){f->r=r;f->g=g;f->b=b;f->peak=peak;}
+ unsigned ms=desired>=f->level?rise:fall;
+ if(desired!=f->target||(f->level!=desired&&ms!=f->duration)){
+  f->start=f->level;f->target=desired;f->elapsed=0;f->duration=ms;
+ }
+ if(!ms||f->level==desired){f->level=desired;}
+ else{
+  unsigned elapsed=f->elapsed+25u;
+  if(elapsed>=f->duration){f->level=desired;f->elapsed=f->duration;}
+  else{f->elapsed=elapsed;f->level=(uint16_t)((int32_t)f->start+((int32_t)f->target-(int32_t)f->start)*(int32_t)elapsed/(int32_t)f->duration);}
+ }
+ if(!f->peak||!f->level)return 0;
+ unsigned denom=(unsigned)f->peak*256u;
+ return ((uint32_t)cc_clamp((f->r*(uint32_t)f->level+denom/2u)/denom,0,255)<<16)|
+        ((uint32_t)cc_clamp((f->g*(uint32_t)f->level+denom/2u)/denom,0,255)<<8)|
+        (uint32_t)cc_clamp((f->b*(uint32_t)f->level+denom/2u)/denom,0,255);
+}
 static inline unsigned corne_column_phase_step(unsigned speed){
  static const uint16_t steps[]={96,160,256,416,640};
  return steps[speed>=1&&speed<=5?speed-1:2];
 }
 
 #include "corne_columns.h"
-static uint16_t column_accumulator[6][3];
+static struct corne_led_fade column_accumulator[6];
 /* Compare only on-wire color channels, not Zephyr's optional scratch byte. */
 static bool eyelash_same_frame(const struct led_rgb *a, const struct led_rgb *b) {
     for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
@@ -357,15 +388,9 @@ static void eyelash_update_smoothed_frame(void) {
 
     int32_t fade[3];corne_columns_get(state.current_effect,fade);
     for(unsigned i=0;i<6;i++){
-        /* A cleared overlay buffer also clears the fractional accumulator. */
-        if(!smoothed_pixels[i].r&&!smoothed_pixels[i].g&&!smoothed_pixels[i].b &&
-           (column_accumulator[i][0]>127||column_accumulator[i][1]>127||column_accumulator[i][2]>127))
-            memset(column_accumulator[i],0,sizeof(column_accumulator[i]));
-        column_accumulator[i][0]=corne_column_envelope(column_accumulator[i][0],pixels[i].r,fade[0],fade[1]);
-        column_accumulator[i][1]=corne_column_envelope(column_accumulator[i][1],pixels[i].g,fade[0],fade[1]);
-        column_accumulator[i][2]=corne_column_envelope(column_accumulator[i][2],pixels[i].b,fade[0],fade[1]);
-        smoothed_pixels[i]=(struct led_rgb){.r=(column_accumulator[i][0]+128u)/256u,
-            .g=(column_accumulator[i][1]+128u)/256u,.b=(column_accumulator[i][2]+128u)/256u};
+        uint32_t target=((uint32_t)pixels[i].r<<16)|((uint32_t)pixels[i].g<<8)|pixels[i].b;
+        uint32_t rgb=corne_led_fade_tick(&column_accumulator[i],target,fade[0],fade[1]);
+        smoothed_pixels[i]=(struct led_rgb){.r=rgb>>16,.g=rgb>>8,.b=rgb};
     }
     for(unsigned i=6;i<STRIP_NUM_PIXELS;i++)smoothed_pixels[i]=(struct led_rgb){0,0,0};
 
@@ -399,7 +424,7 @@ static void corne_render_columns(void){
     int brightness=CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN+
         (CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX-CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN)*state.color.b/100;
     for(unsigned i=0;i<EYELASH_LOGICAL_COLUMNS;i++){
-        uint32_t rgb=corne_column_color(state.current_effect,state.color.h,state.color.s,brightness,state.animation_step,i);
+        uint32_t rgb=corne_column_color_mode(state.current_effect,state.color.h,state.color.s,brightness,state.animation_step,i,1);
         pixels[i]=(struct led_rgb){.r=rgb>>16,.g=rgb>>8,.b=rgb};
     }
     for(unsigned i=EYELASH_LOGICAL_COLUMNS;i<STRIP_NUM_PIXELS;i++)pixels[i]=(struct led_rgb){0,0,0};

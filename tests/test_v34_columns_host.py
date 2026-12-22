@@ -75,8 +75,26 @@ int main(void){
  assert(corne_column_envelope(0,20,1000,1000)<corne_column_envelope(0,20,100,100));
  assert(corne_column_slew(0,255,0,2000)==65280);
  assert(corne_column_slew(65280,0,2000,0)==0);
+ struct corne_led_fade f={0};
+ assert(corne_led_fade_tick(&f,0x640000,0,1000)==0x640000);
+ assert(corne_led_fade_tick(&f,0,1000,0)==0);
+ memset(&f,0,sizeof(f));
+ assert(corne_led_fade_tick(&f,0x640000,100,200)==0x190000);
+ assert(corne_led_fade_tick(&f,0x006400,100,200)==0x003200);
+ assert(corne_led_fade_tick(&f,0x006400,100,200)==0x004b00);
+ assert(corne_led_fade_tick(&f,0x006400,100,200)==0x006400);
+ for(unsigned i=0;i<7;i++)assert(corne_led_fade_tick(&f,0,100,200)>0);
+ assert(corne_led_fade_tick(&f,0,100,200)==0);
+ for(unsigned e=0;e<40;e++)for(unsigned p=0;p<65536;p+=509)for(unsigned c=0;c<6;c++){
+  uint32_t rgb=corne_column_color_mode(e,271,73,51,p,c,1);
+  assert(rgb<=0xffffff);assert(corne_column_color_mode(e,271,73,0,p,c,1)==0);
+  assert(corne_led_fade_tick(&f,rgb,0,0)==rgb);
+ }
  int32_t v[3],fade[]={425,950,0},mask[]={5,0,0},cap[]={0x123456,37,3},inherit[]={-1,0,0};
  assert(!corne_columns_get(4,v)&&v[0]==100&&v[1]==175);
+ int32_t zero[3]={0};assert(!corne_columns_set(4,zero));
+ memset(&col_store,0,sizeof(col_store));assert(!col_load("v1",disk_len,read_stored,disk));
+ assert(!corne_columns_get(4,v)&&!memcmp(v,zero,sizeof(v)));writes=0;
  assert(!corne_columns_get(39,v)&&v[0]==0&&v[1]==0);
  assert(!corne_columns_get(110,v)&&v[0]==63);
  assert(!corne_columns_get(148,v)&&v[0]==-1);

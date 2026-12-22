@@ -97,7 +97,7 @@ static struct device bus,strip,power;
 static const struct device *led_strip=&strip,*ext_power=&power;
 struct led_rgb {uint8_t r,g,b;};
 static struct led_rgb pixels[21],smoothed_pixels[21];
-static uint16_t column_accumulator[6][3];
+
 static struct {bool on; unsigned current_effect; struct {int b;} color;} state;
 static bool manager_started,display_idle,overlay_suspended,renderer_running,normal_frame_valid,smoothed_pixels_initialized;
 static bool transition,rail,bus_active,transition_during_wait;
@@ -134,7 +134,7 @@ static void k_sleep(int ms){assert(ms==50);assert(rail);waits++;last_wait=++sequ
 void corne_caps_rgb_changed(void){}
 static void corne_render_columns(void){for(unsigned i=0;i<6;i++)pixels[i]=(struct led_rgb){10,20,30};}
 static int corne_columns_get(unsigned key,int32_t *v){v[0]=v[1]=v[2]=0;return 0;}
-''' .replace('ROLE',str(int(right))) + (P.parent/'dya/v34/column_engine.h').read_text().replace('#pragma once','') + between(s,'static bool rgb_brightness_is_zero','static int eyelash_flush_smoothed_frame')+between(s,'static bool rgb_display_allowed_locked','\n#if IS_ENABLED(CONFIG_SETTINGS)')+r'''
+''' .replace('ROLE',str(int(right))) + (P.parent/'dya/v34/column_engine.h').read_text().replace('#pragma once','') + "\nstatic struct corne_led_fade column_accumulator[6];\n" + between(s,'static bool rgb_brightness_is_zero','static int eyelash_flush_smoothed_frame')+between(s,'static bool rgb_display_allowed_locked','\n#if IS_ENABLED(CONFIG_SETTINGS)')+r'''
 int main(void){
  assert(rgb_reconcile_locked()==0&&ons==0);
  manager_started=true;assert(rgb_reconcile_locked()==0&&!rail&&!bus_active&&ons==0);

@@ -288,6 +288,8 @@ static int hold_tap_parameter_metadata''')
     extend_event_plan(base,role,edits)
     from install_v35_trace import extend_trace_plan
     extend_trace_plan(base,role,edits)
+    from install_v39_typing import extend_typing_plan
+    extend_typing_plan(base,role,edits)
     put(cmake,cm)
     return edits,info
 

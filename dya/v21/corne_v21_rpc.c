@@ -472,7 +472,7 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
         r->status=corne_recovery_resume();break;
     case 39: // Additional operation revision and persistence schema.
         r->values_count=6;r->values[0]=CORNE_SERVICE_SCHEMA;r->values[1]=CORNE_V22_REVISION;
-        r->values[2]=CORNE_QUEUE_MIN;r->values[3]=CORNE_QUEUE_MAX;r->values[4]=CORNE_LATENCY_MAX;r->values[5]=8u|16u|32u|64u|256u|512u|1024u|2048u|4096u|8192u;break; /* V27 split messages + V28.2 layer flash routes */
+        r->values[2]=CORNE_QUEUE_MIN;r->values[3]=CORNE_QUEUE_MAX;r->values[4]=CORNE_LATENCY_MAX;r->values[5]=8u|16u|32u|64u|256u|512u|1024u|2048u|4096u|8192u|16384u;break; /* V27 split messages + V28.2 layer flash routes */
     case 40: // On-demand central resources; no permanent monitor.
         if(q.offset>1||q.index>4){r->status=-EINVAL;break;}
         r->values_count=4;
