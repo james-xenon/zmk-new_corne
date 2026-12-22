@@ -128,6 +128,20 @@ void activity_work_handler(struct k_work *work) {
         }
         stage = CORNE_SLEEP_PM;
         corne_sleep_evidence.stage = stage;
+#if defined(CONFIG_CORNE_DIRECT_DISPLAY) && defined(CONFIG_ZMK_DISPLAY)
+        /* V39.2: finish any synchronous display transfer before system PM.
+         * sleep_transition prevents queued display work from reopening SPI0. */
+        extern int corne_direct_display_prepare_sleep(void);
+        rc = corne_direct_display_prepare_sleep();
+        if (rc != 0) {
+            goto abort;
+        }
+        if (!sleep_still_due(manual, epoch, sequence)) {
+            stage = CORNE_SLEEP_CANCELLED;
+            rc = -ECANCELED;
+            goto abort;
+        }
+#endif
         pm_attempted = true;
         rc = zmk_pm_suspend_devices();
         if (rc < 0) {

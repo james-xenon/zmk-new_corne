@@ -17,7 +17,7 @@ import install_v18 as install
 # and widget persistence; other outputs retain their V18.5 fingerprints.
 # The historical V18.5 digests remain in firmware/sources.json.
 EXPECTED = {
-    "patches/activity_v8.c": "240aca8fdc16ec51d04fb5d161c11d2c0a090e5e057072401b7c03a1428f9fd5",
+    "patches/activity_v8.c": "09d52a95a16f001e24c9ed4b944669d12f64be3b6c2b34da0300bc74a89d13e8",
     "patches/behavior_ws2812_activity_sync_v8.c": "2e3d7ffe90aa93e02d0b67dc5acd78aef3f0397768ec265cc0f518b7c977f29c",
     "patches/ws2812_widget.c": "362e52ee42cab35ff48a71c3bbccaf4a0272d238f5b4df9a47504272496f912b",
     "patches/rgb_underglow.c": "80d600465775400cce123663d610113aa7184af39e7b1c3772504c9804f02830",
@@ -109,8 +109,8 @@ def installer_checks():
         else:
             raise AssertionError("Missing activity source accepted")
     assert install.version_header(REVISION)==(
-        b'#pragma once\n#define CORNE_CONFIG_VERSION "Corne V39.1 0123456789ab"\n'
-        b'#define CORNE_MODULE_VERSION "Corne V39.1"\n')
+        b'#pragma once\n#define CORNE_CONFIG_VERSION "Corne V39.2 0123456789ab"\n'
+        b'#define CORNE_MODULE_VERSION "Corne V39.2"\n')
     for value in (None,"","not-a-commit","1"*39,"f"*41,'a"*40'):
         try: install.version_header(value)
         except RuntimeError: pass
@@ -171,7 +171,7 @@ def container_revision_checks():
 
 def workflow_checks():
     workflow=yaml.safe_load((ROOT/".github/workflows/build.yml").read_text())
-    assert workflow["name"]=="Build Corne V39.1"
+    assert workflow["name"]=="Build Corne V39.2"
     steps=workflow["jobs"]["build"]["steps"]
     by_name={s["name"]:s for s in steps}
     restore=by_name["Cache west modules"]

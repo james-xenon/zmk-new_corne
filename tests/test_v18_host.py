@@ -40,14 +40,32 @@ static int settings_save_one(const char *name,const void *data,size_t size){
 static ssize_t load_pair(void *arg,void *dst,size_t len){memcpy(dst,arg,len);return len;}
 #define SETTINGS_STATIC_HANDLER_DEFINE(id,key,get,set,commit,export)
 '''
+    s+=r"""
+#define CONFIG_CORNE_DIRECT_DISPLAY 1
+#define CONFIG_ZMK_DISPLAY 1
+static int display_drain_rc,display_drains;
+static bool display_activity;
+"""
     code=mod.activity_source().decode().replace('#include "corne_v18_activity.inc"',
                       (SRC/"corne_v18_activity.inc").read_text())
     code=re.sub(r"^#include .*\n","",code,flags=re.M)
+    code+=r"""
+int corne_direct_display_prepare_sleep(void){
+    assert(!irq_depth&&corne_activity_sleep_transition());
+    display_drains++;
+    if(display_activity)note_activity();
+    return display_drain_rc;
+}
+"""
     header=re.sub(r"^#(?:include|pragma) .*\n","",(SRC/"corne_v18_limits.h").read_text(),flags=re.M)
     body=BODY.replace("static void reset(void){",'''static void reset(void){
  corne_limits=(struct corne_v18_limits){CONFIG_ZMK_IDLE_TIMEOUT,CONFIG_ZMK_IDLE_SLEEP_TIMEOUT};
- corne_limits_writing=0;timeout_store_rc=timeout_stores=0;run_during_store=false;''')
+ corne_limits_writing=0;timeout_store_rc=timeout_stores=0;run_during_store=false;
+ display_drain_rc=display_drains=0;display_activity=false;''')
     extra=r'''
+ reset();now=3600000;display_drain_rc=-EIO;work();assert(display_drains==1&&!offs&&!resumes&&!sleep_transition);
+ reset();now=3600000;display_activity=true;work();assert(display_drains==1&&!offs&&!resumes&&!sleep_transition);
+ reset();now=3600000;work();assert(display_drains==1&&offs==1);
  reset();assert(corne_v18_get_limits().idle_ms==60000 && corne_v18_get_limits().sleep_ms==3600000);
  assert(corne_v18_set_limits((struct corne_v18_limits){999,60000})==-EINVAL);
  assert(corne_v18_set_limits((struct corne_v18_limits){70000,60000})==-EINVAL);

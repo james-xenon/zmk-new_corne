@@ -78,11 +78,15 @@ MOCK=r"""
 #define CONFIG_ZMK_KEYMAP_LAYER_NAME_MAX_LEN 32
 #define BUILD_ASSERT(x,msg) _Static_assert(x,msg)
 #define DT_CHOSEN(x) 0
+#define DT_BUS(x) 1
+#define DT_NODELABEL(x) 1
+#define DT_REG_ADDR(x) (x)
+#define CONFIG_PM_DEVICE 1
 #define DT_NODE_HAS_COMPAT(n,c) 1
 #define DT_PROP(n,p) MOCK_##p
 #define MOCK_width 160
 #define MOCK_height 68
-#define DEVICE_DT_GET(x) (&mock_device)
+#define DEVICE_DT_GET(x) ((x)==1?&mock_bus:&mock_device)
 #define LOG_MODULE_DECLARE(...)
 #define LOG_ERR(...)
 #define LOG_WRN(...)
@@ -94,7 +98,34 @@ MOCK=r"""
 #define K_THREAD_STACK_DEFINE(n,s) uint8_t n[s]
 #define K_THREAD_STACK_SIZEOF(n) sizeof(n)
 struct device {int n;};
-static const struct device mock_device={1};
+static const struct device mock_device={1},mock_bus={2};
+#define K_FOREVER (-1)
+#define K_MSEC(x) (x)
+struct k_mutex {int locked;};
+#define K_MUTEX_DEFINE(n) struct k_mutex n={0}
+static int k_mutex_lock(struct k_mutex *m,int timeout){
+    if(m->locked){assert(timeout!=K_FOREVER);return -EAGAIN;}
+    m->locked=1;return 0;
+}
+static int k_mutex_unlock(struct k_mutex *m){assert(m->locked);m->locked=0;return 0;}
+enum pm_device_action {PM_DEVICE_ACTION_RESUME,PM_DEVICE_ACTION_SUSPEND};
+static bool bus_on=true,resume_fail,suspend_fail,transition;
+static unsigned resumes,suspends;
+static int pm_device_action_run(const struct device *d,enum pm_device_action a){
+    assert(d==&mock_bus);
+    if(a==PM_DEVICE_ACTION_RESUME){
+        if(bus_on)return -EALREADY;
+        if(resume_fail)return -EIO;
+        bus_on=true;resumes++;return 0;
+    }
+    if(!bus_on)return -EALREADY;
+    if(suspend_fail)return -EIO;
+    bus_on=false;suspends++;return 0;
+}
+enum zmk_activity_state {ZMK_ACTIVITY_ACTIVE,ZMK_ACTIVITY_IDLE,ZMK_ACTIVITY_SLEEP};
+static enum zmk_activity_state activity;
+bool corne_activity_sleep_transition(void){return transition;}
+static enum zmk_activity_state zmk_activity_get_state(void){return activity;}
 struct k_work {void (*handler)(struct k_work *);};
 struct k_work_q {int started;struct k_work *pending;};
 #define K_WORK_DEFINE(n,fn) struct k_work n={fn}
@@ -120,7 +151,7 @@ struct display_buffer_descriptor {uint32_t buf_size;uint16_t width,height,pitch;
 static bool dev_ready=true,bad_caps=false,write_fail=false,charge=false,link_up=true;
 static unsigned writes,last_y,last_h,level=57;
 static uint8_t mock_frame[CORNE_LCD_BYTES];
-static bool device_is_ready(const struct device *d){assert(d==&mock_device);return dev_ready;}
+static bool device_is_ready(const struct device *d){assert(d==&mock_device||d==&mock_bus);return d==&mock_bus||dev_ready;}
 static void display_get_capabilities(const struct device *d,struct display_capabilities *c){
     assert(d==&mock_device);*c=(struct display_capabilities){160,68,PIXEL_FORMAT_MONO01,0};
     if(bad_caps)c->x_resolution=159;
@@ -129,19 +160,20 @@ static int display_blanking_off(const struct device *d){assert(d==&mock_device);
 static int display_write(const struct device *d,uint16_t x,uint16_t y,const struct display_buffer_descriptor *desc,const void *buf){
     assert(d==&mock_device&&x==0&&desc->width==160&&desc->pitch==160&&desc->height>0);
     assert(y+desc->height<=68&&desc->buf_size==20u*desc->height);
-    writes++;last_y=y;last_h=desc->height;
+    assert(bus_on);writes++;last_y=y;last_h=desc->height;
     if(write_fail)return -EIO;
     memcpy(mock_frame+y*20,buf,desc->buf_size);return 0;
 }
 static uint8_t zmk_battery_state_of_charge(void){return (uint8_t)level;}
 static bool zmk_usb_is_powered(void){return charge;}
 typedef int zmk_event_t;
-enum {EV_BATTERY=1,EV_USB,EV_ENDPOINT,EV_BLE,EV_LAYER,EV_WPM,EV_SPLIT,EV_OTHER};
+enum {EV_BATTERY=1,EV_USB,EV_ENDPOINT,EV_BLE,EV_LAYER,EV_WPM,EV_SPLIT,EV_OTHER,EV_ACTIVITY};
 #define ZMK_EV_EVENT_BUBBLE 0
 #define ZMK_LISTENER(...)
 #define ZMK_SUBSCRIPTION(...)
 #define EV_FN(name,id) static bool as_##name(const zmk_event_t *e){return *e==id;}
 EV_FN(zmk_battery_state_changed,EV_BATTERY)
+EV_FN(zmk_activity_state_changed,EV_ACTIVITY)
 EV_FN(zmk_usb_conn_state_changed,EV_USB)
 #if CENTRAL
 #define ZMK_TRANSPORT_USB 0
@@ -180,17 +212,18 @@ int main(void){
     assert(!zmk_display_init());assert(!writes);
     dev_ready=false;run_work(&screen_q);
     assert(!zmk_display_is_initialized()&&!writes);
-    dev_ready=true;bad_caps=true;init_work(NULL);
+    assert(!bus_on);dev_ready=true;bad_caps=true;init_work(NULL);
     assert(!zmk_display_is_initialized()&&!writes);
     bad_caps=false;init_work(NULL);
-    assert(zmk_display_is_initialized()&&writes==1&&last_y==0&&last_h==68);
+    assert(zmk_display_is_initialized()&&writes==1&&last_y==0&&last_h==68&&!bus_on);
     ev=EV_OTHER;screen_event(&ev);assert(!screen_q.pending);
     ev=EV_BATTERY;screen_event(&ev);assert(screen_q.pending&&writes==1);
-    run_work(&screen_q);assert(writes==1); /* unchanged frame */
+    unsigned resume_count=resumes;
+    run_work(&screen_q);assert(writes==1&&resumes==resume_count&&!bus_on); /* unchanged frame */
     level=91;screen_event(&ev);assert(writes==1);
     run_work(&screen_q);assert(writes==2);
     write_fail=true;level=3;screen_event(&ev);run_work(&screen_q);
-    assert(writes==3&&!last_valid);
+    assert(writes==3&&!last_valid&&!bus_on);
     write_fail=false;screen_event(&ev);run_work(&screen_q);
     assert(writes==4&&last_valid&&last_y==0&&last_h==68);
     assert(!memcmp(last_frame,mock_frame,CORNE_LCD_BYTES));
@@ -201,6 +234,35 @@ int main(void){
     ev=EV_SPLIT;link_up=false;screen_event(&ev);run_work(&screen_q);
     assert(writes==5&&state.link==CORNE_LCD_BONDED);
 #endif
+    assert(!bus_on);
+    ev=EV_BATTERY;level=42;resume_fail=true;
+    screen_event(&ev);run_work(&screen_q);
+    assert(writes==5&&!last_valid&&!bus_on);
+    resume_fail=false;screen_event(&ev);run_work(&screen_q);
+    assert(writes==6&&last_valid&&!bus_on&&last_h==68);
+    level=80;suspend_fail=true;screen_event(&ev);run_work(&screen_q);
+    assert(writes==7&&last_valid&&bus_on);
+    transition=true;activity=ZMK_ACTIVITY_SLEEP;
+    assert(corne_direct_display_prepare_sleep()==-EIO&&bus_on);
+    transition=false;activity=ZMK_ACTIVITY_ACTIVE;
+    suspend_fail=false;screen_event(&ev);run_work(&screen_q);
+    assert(writes==7&&!bus_on); /* unchanged frame retries suspend only */
+    transition=true;activity=ZMK_ACTIVITY_SLEEP;level=10;
+    screen_event(&ev);run_work(&screen_q);
+    assert(writes==7&&redraw_deferred&&!bus_on);
+    assert(!corne_direct_display_prepare_sleep());
+    screen_io_mutex.locked=1;
+    assert(corne_direct_display_prepare_sleep()==-EAGAIN);
+    screen_io_mutex.locked=0;
+    transition=false;activity=ZMK_ACTIVITY_IDLE;ev=EV_ACTIVITY;
+    screen_event(&ev);run_work(&screen_q);
+    assert(writes==8&&!redraw_deferred&&!bus_on);
+    /* An early sleep can defer init, then recovery retries it once. */
+    ready=0;last_valid=false;transition=true;activity=ZMK_ACTIVITY_SLEEP;
+    init_work(NULL);assert(!ready&&init_deferred&&writes==8);
+    transition=false;activity=ZMK_ACTIVITY_ACTIVE;
+    screen_event(&ev);run_work(&screen_q);
+    assert(ready&&!init_deferred&&writes==9&&!bus_on);
     return 0;
 }
 """

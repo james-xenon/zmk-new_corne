@@ -90,7 +90,8 @@ static int64_t now;
 static int64_t k_uptime_get(void){return now;}
 static int pct=-1;
 static int corne_battery_read_percent(void){return pct;}
-static struct {int ENABLE;} spim,adc;
+static struct {int ENABLE;} spim,spim0,adc;
+#define NRF_SPIM0 (&spim0)
 #define NRF_SPIM3 (&spim)
 #define NRF_SAADC (&adc)
 static bool usb,transition;
@@ -106,8 +107,9 @@ int main(void){
     now=18000;corne_last_mv=3784;pct=50;corne_last_sample_ms=10000;corne_sample_count=3;
     assert(!corne_power_audit_page(0,v)&&v[0]==3784&&v[1]==50&&v[2]==8&&v[3]==3);
     assert(!corne_power_audit_page(1,v)&&v[0]==0&&v[1]==123&&v[2]==2&&v[3]==0);
-    usb=true;adc.ENABLE=1;assert(!corne_power_audit_page(2,v)&&v[0]==18&&v[1]==1&&v[2]==9&&v[3]==1);
-    transition=true;corne_last_sample_usb=true;assert(!corne_power_audit_page(2,v)&&v[2]==15);
+    usb=true;adc.ENABLE=1;assert(!corne_power_audit_page(2,v)&&v[0]==18&&v[1]==1&&v[2]==25&&v[3]==1);
+    transition=true;corne_last_sample_usb=true;assert(!corne_power_audit_page(2,v)&&v[2]==31);
+    spim0.ENABLE=7;assert(!corne_power_audit_page(2,v)&&v[2]==63);
     assert(corne_power_audit_page(3,v)==-ERANGE);
     return 0;
 }

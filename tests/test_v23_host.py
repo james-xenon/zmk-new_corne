@@ -185,7 +185,7 @@ int main(void){{return 0;}}
 
     def test_workflow(self):
         wf=yaml.safe_load((ROOT/".github/workflows/build.yml").read_text())
-        self.assertEqual(wf["name"],"Build Corne V39.1")
+        self.assertEqual(wf["name"],"Build Corne V39.2")
         steps=wf["jobs"]["build"]["steps"]
         names=[x["name"] for x in steps]
         self.assertIn("Verify original nice_view hardware and direct renderer",names)

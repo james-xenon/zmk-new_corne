@@ -287,7 +287,10 @@ int corne_power_audit_page(unsigned page,int32_t *out){
         k_spinlock_key_t key=k_spin_lock(&corne_battery_audit_lock);
         int sample_flags=(corne_last_mv>=0?8:0)|(corne_last_sample_usb?4:0);
         k_spin_unlock(&corne_battery_audit_lock,key);
-        out[2]=(corne_usb_present()?1:0)|(corne_activity_sleep_transition()?2:0)|sample_flags;
+        /* V39.2: bit4 announces SPIM0 evidence; bit5 is the actual ENABLE.
+         * Existing Studio exports the full raw flags unchanged. */
+        out[2]=(corne_usb_present()?1:0)|(corne_activity_sleep_transition()?2:0)|sample_flags|
+               16|(NRF_SPIM0->ENABLE?32:0);
         out[3]=(int32_t)NRF_SAADC->ENABLE;
     }else return -ERANGE;
     return 0;
