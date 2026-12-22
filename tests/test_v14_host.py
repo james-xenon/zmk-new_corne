@@ -26,6 +26,8 @@ struct k_spinlock {int unused;};
 typedef int k_spinlock_key_t;
 static int k_spin_lock(struct k_spinlock *l){return 0;}
 static void k_spin_unlock(struct k_spinlock *l,int k){}
+static int64_t fake_ms;
+static int64_t k_uptime_get(void){return fake_ms;}
 static struct {uint32_t DIR,OUT;} regs;
 #define NRF_P0 (&regs)
 static bool transitioning=false;
@@ -49,14 +51,17 @@ int main(void){
     assert(ext_power_generic_enable(&dev)==-EPERM); assert(ext_power_generic_disable(&dev)==-EPERM);
     assert(corne_ext_power_set_rgb(&dev,true)==0); assert(ext_power_generic_get(&dev)==1);
     assert(corne_ext_power_generation(&dev)==1);
+    fake_ms=2500;
     assert(ext_power_generic_pm_action(&dev,PM_DEVICE_ACTION_SUSPEND)==0);
     assert(ext_power_generic_get(&dev)==0); assert(corne_ext_power_set_rgb(&dev,true)==-EBUSY);
+    assert(d.rail_total_ms==2500);fake_ms=10000;
     assert(ext_power_generic_pm_action(&dev,PM_DEVICE_ACTION_RESUME)==0); assert(writes_on==1);
     transitioning=true; assert(corne_ext_power_set_rgb(&dev,true)==-EBUSY); transitioning=false;
     assert(corne_ext_power_set_rgb(&dev,true)==0);
     ignore_gpio=1; assert(corne_ext_power_set_rgb(&dev,false)==-EIO); ignore_gpio=0;
     fail_gpio=1; assert(corne_ext_power_set_rgb(&dev,false)==-EIO); fail_gpio=0;
     assert(corne_ext_power_set_rgb(&dev,false)==0);
+    assert(d.rail_total_ms==2500);
     regs.DIR=0; assert(ext_power_generic_get(&dev)==-EIO);
     return 0;
 }

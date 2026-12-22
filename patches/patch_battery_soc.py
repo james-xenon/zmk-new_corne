@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 UPSTREAM_SHA256 = "152753e9646ba980f33f79184f4c7b08b79716ff3b2da3a61f4c9f78d23a1fc4"
+PREVIOUS_V37_SHA256 = "f4ba744b4ff3a070973bcd635ecf75befd1893a12f41fc1cccdd7f0bcf0cb6ce"
 PREVIOUS_V11_SHA256 = "adbdb243b8c4913eb5d6346c88fc9a2c24158ce3601e49f09d1fcd075e5a10f1"
 PREVIOUS_V6_SHA256 = "dc34616c8a25d21a99810dcd50abbf0ff0dfabb43c9ccb73ae97cc06ff5312f3"
 ANCHOR = "target_sources_ifdef(CONFIG_ZMK_BATTERY_REPORTING app PRIVATE src/battery.c)"
@@ -21,7 +22,7 @@ def main():
     source = Path(__file__).parent
     original = target.read_bytes().replace(b"\r\n", b"\n")
     replacement = (source / "battery_reporting.c").read_bytes()
-    if original != replacement and hashlib.sha256(original).hexdigest() not in (UPSTREAM_SHA256, PREVIOUS_V6_SHA256, PREVIOUS_V11_SHA256):
+    if original != replacement and hashlib.sha256(original).hexdigest() not in (UPSTREAM_SHA256, PREVIOUS_V6_SHA256, PREVIOUS_V11_SHA256, PREVIOUS_V37_SHA256):
         raise SystemExit(f"{target}: unsupported source; restore pinned upstream battery.c")
     if b"CORNE_BATTERY_PERCENT_V12" not in replacement:
         raise SystemExit("Missing battery-percent integration marker")

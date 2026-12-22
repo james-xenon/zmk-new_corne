@@ -41,6 +41,8 @@ struct ext_power_generic_data {
     bool status;
     bool suspended;
     uint32_t generation;
+    int64_t rail_started_ms;
+    uint64_t rail_total_ms;
     struct k_spinlock rail_lock;
 };
 
@@ -56,6 +58,9 @@ static int corne_rail_read_locked(struct ext_power_generic_data *data) {
     }
     bool on = (NRF_P0->OUT & (1UL << 13)) != 0;
     if (data->status != on) {
+        int64_t now=k_uptime_get();
+        if(data->status) data->rail_total_ms+=(uint64_t)(now-data->rail_started_ms);
+        else data->rail_started_ms=now;
         data->generation++;
         data->status = on;
     }
@@ -165,6 +170,20 @@ static const struct ext_power_generic_config config = {
 static struct ext_power_generic_data data = {
     .status = false,
 };
+
+/* Read-only diagnostic. GPIO latch, not a current/voltage measurement. */
+void corne_ext_power_audit(int32_t *out);
+void corne_ext_power_audit(int32_t *out) {
+    k_spinlock_key_t key=k_spin_lock(&data.rail_lock);
+    int on=corne_rail_read_locked(&data);
+    uint64_t ms=data.rail_total_ms;
+    if(data.status)ms+=(uint64_t)(k_uptime_get()-data.rail_started_ms);
+    uint64_t seconds=ms/1000u;
+    out[0]=on;
+    out[1]=seconds>INT32_MAX?INT32_MAX:(int32_t)seconds;
+    out[2]=data.generation>INT32_MAX?INT32_MAX:(int32_t)data.generation;
+    k_spin_unlock(&data.rail_lock,key);
+}
 
 static const struct ext_power_api api = {.enable = ext_power_generic_enable,
                                          .disable = ext_power_generic_disable,

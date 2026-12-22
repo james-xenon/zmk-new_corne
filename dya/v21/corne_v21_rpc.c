@@ -472,7 +472,7 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
         r->status=corne_recovery_resume();break;
     case 39: // Additional operation revision and persistence schema.
         r->values_count=6;r->values[0]=CORNE_SERVICE_SCHEMA;r->values[1]=CORNE_V22_REVISION;
-        r->values[2]=CORNE_QUEUE_MIN;r->values[3]=CORNE_QUEUE_MAX;r->values[4]=CORNE_LATENCY_MAX;r->values[5]=8u|16u|32u|64u|256u|512u|1024u|2048u|4096u;break; /* V27 split messages + V28.2 layer flash routes */
+        r->values[2]=CORNE_QUEUE_MIN;r->values[3]=CORNE_QUEUE_MAX;r->values[4]=CORNE_LATENCY_MAX;r->values[5]=8u|16u|32u|64u|256u|512u|1024u|2048u|4096u|8192u;break; /* V27 split messages + V28.2 layer flash routes */
     case 40: // On-demand central resources; no permanent monitor.
         if(q.offset>1||q.index>4){r->status=-EINVAL;break;}
         r->values_count=4;
@@ -600,6 +600,13 @@ static bool handle_v21(const zmk_custom_CallRequest *raw,pb_callback_t *encode) 
         uint32_t remaining=0,dropped=0;
         unsigned n=corne_trace_read(r->values,r->data.bytes,&remaining,&dropped);
         r->values_count=5u*n;r->data.size=32u*n;r->offset=remaining;r->total=dropped;break;
+    }
+    case 69: { /* V38 passive local power audit. Right: peer pages 219..221. */
+        if(q.index>2||q.offset||q.values_count){r->status=-EINVAL;break;}
+        extern int corne_power_audit_page(unsigned page,int32_t *out);
+        r->status=corne_power_audit_page(q.index,r->values);
+        if(!r->status)r->values_count=4;
+        break;
     }
     default: r->status=-ENOTSUP; break;
     }

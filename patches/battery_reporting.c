@@ -31,6 +31,12 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 /* CORNE_BATTERY_PERCENT_V7: -1 means no successful local sample yet.
  * One atomic snapshot is shared by ZMK/BAS and the indicator widget. */
 static atomic_t last_state_of_charge = ATOMIC_INIT(-1);
+/* V38 passive evidence, RAM only. No extra sensor reads or timer. */
+static struct k_spinlock corne_battery_audit_lock;
+static int32_t corne_last_mv = -1;
+static int64_t corne_last_sample_ms;
+static uint32_t corne_sample_count;
+static bool corne_last_sample_usb;
 
 int corne_battery_read_percent(void);
 int corne_battery_read_percent(void) { return (int)atomic_get(&last_state_of_charge); }
@@ -137,7 +143,13 @@ static int zmk_battery_update(const struct device *battery) {
     }
 
     uint8_t pct = corne_estimate((uint16_t)mv);
+    k_spinlock_key_t audit_key=k_spin_lock(&corne_battery_audit_lock);
     atomic_set(&last_state_of_charge, pct);
+    corne_last_mv=mv;
+    corne_last_sample_ms=k_uptime_get();
+    corne_last_sample_usb=usb;
+    if(corne_sample_count<INT32_MAX)++corne_sample_count;
+    k_spin_unlock(&corne_battery_audit_lock,audit_key);
     int event_rc = 0;
     if (last_event_state_of_charge != pct) {
         event_rc = raise_zmk_battery_state_changed(
@@ -251,3 +263,32 @@ ZMK_LISTENER(battery, battery_event_listener);
 ZMK_SUBSCRIPTION(battery, zmk_activity_state_changed);
 
 SYS_INIT(zmk_battery_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
+
+/* V38: on-demand power audit; same implementation on both halves.
+ * No sampling, radio control, display changes or activity refresh here. */
+extern void corne_ext_power_audit(int32_t *out);
+int corne_power_audit_page(unsigned page,int32_t *out);
+int corne_power_audit_page(unsigned page,int32_t *out){
+    if(page==0){
+        k_spinlock_key_t key=k_spin_lock(&corne_battery_audit_lock);
+        int64_t age=(k_uptime_get()-corne_last_sample_ms)/1000;
+        out[0]=corne_last_mv;
+        out[1]=corne_battery_read_percent();
+        out[2]=corne_last_mv<0?-1:age>INT32_MAX?INT32_MAX:(int32_t)age;
+        out[3]=(int32_t)corne_sample_count;
+        k_spin_unlock(&corne_battery_audit_lock,key);
+    }else if(page==1){
+        corne_ext_power_audit(out);
+        out[3]=(int32_t)NRF_SPIM3->ENABLE;
+    }else if(page==2){
+        int64_t uptime=k_uptime_get()/1000;
+        out[0]=uptime>INT32_MAX?INT32_MAX:(int32_t)uptime;
+        out[1]=(int32_t)zmk_activity_get_state();
+        k_spinlock_key_t key=k_spin_lock(&corne_battery_audit_lock);
+        int sample_flags=(corne_last_mv>=0?8:0)|(corne_last_sample_usb?4:0);
+        k_spin_unlock(&corne_battery_audit_lock,key);
+        out[2]=(corne_usb_present()?1:0)|(corne_activity_sleep_transition()?2:0)|sample_flags;
+        out[3]=(int32_t)NRF_SAADC->ENABLE;
+    }else return -ERANGE;
+    return 0;
+}

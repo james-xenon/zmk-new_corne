@@ -75,5 +75,62 @@ def patch_columns_widget(s):
        zmk_activity_get_state()==ZMK_ACTIVITY_ACTIVE)
         (void)k_work_reschedule(&caps_animation_work,K_MSEC(25));
     return rc;""")
-    # Persistent legacy indicators keep their existing address start/count.
+    # V38: decide power demand from the same six-column layer projection
+    # used for drawing, not from configured/enabled flags alone.
+    a=s.index("static bool static_lighting_needed(void) {")
+    b=s.index("    corne_caps_draw();",a)
+    s=s[:a]+"""/* CORNE_VISIBLE_DEMAND_V38 */
+static void corne_layer_pixels(struct led_rgb *frame){
+    for(unsigned i=0;i<6;i++)frame[i]=(struct led_rgb){0,0,0};
+    if(!persistent_layer_cyan_enabled)return;
+    uint32_t glow=(uint32_t)atomic_get(&corne_glow_color);
+    if(glow){
+        int32_t v[3];corne_columns_get(CORNE_COL_LAYER_BASE+((glow>>25)&31u),v);
+        for(unsigned i=0;i<6;i++)if(v[0]&BIT(i))frame[i]=hex_to_rgb(glow&0xffffffu);
+    }
+    for(unsigned j=0;j<MAX_PERSISTENT_LAYERS;j++){
+        const struct persistent_layer_config *slot=&persistent_layers[j];
+        if(!persistent_slot_active(slot))continue;
+        struct led_rgb color=corne_style_color(slot->layer,slot->color);
+        unsigned end=MIN(6u,(unsigned)slot->start_pixel+slot->num_pixels);
+        for(unsigned i=slot->start_pixel;i<end;i++)frame[i]=color;
+    }
+}
+static bool static_lighting_needed(void) {
+    struct led_rgb frame[6];
+    corne_layer_pixels(frame);
+    uint32_t mask=0;
+    if(corne_caps_peak_visible(&mask))return true;
+    unsigned brightness=(unsigned)atomic_get(&widget_brightness_percent);
+    for(unsigned i=0;i<6;i++)
+        if(!(mask&BIT(i))&&corne_color_visible(frame[i],brightness))return true;
+    return false;
+}
+static int redraw_static_lighting_locked(void) {
+    buffer_fill((struct led_rgb){0,0,0});
+    corne_layer_pixels(pixels);
+    /* Caps retains its original priority over layer colors. */
+"""+s[b:]
+    # The old buffer_range helper is no longer used by the composed renderer.
+    a=s.index("static void buffer_range(")
+    b=s.index("static uint32_t caps_render_mask;",a)
+    s=s[:a]+s[b:]
+    s=once(s,'#include "corne_caps_columns.inc"',"""/* Same integer quantization as flush_pixels; black never requests power. */
+static bool corne_color_visible(struct led_rgb color,unsigned brightness){
+    return (unsigned)color.r*brightness>=100u||
+           (unsigned)color.g*brightness>=100u||
+           (unsigned)color.b*brightness>=100u;
+}
+#include "corne_caps_columns.inc" """.rstrip())
+    # Do not admit invisible ordinary flashes. Raw LED tests deliberately
+    # bypass this filter, including their black and all-21-pixel frames.
+    anchor="static void execute_indicator_request(const struct indicator_request *request) {"
+    s=once(s,anchor,"""static bool corne_flash_visible(const struct indicator_request *request){
+    return request->repeat_count&&(!request->column_mask_set||(request->column_mask&63u))&&
+        corne_color_visible(request->color,(unsigned)atomic_get(&widget_brightness_percent));
+}
+"""+anchor)
+    s=once(s,"if (!indicator_request_current(request) || !acquire_widget_strip_locked()) {",
+        "if (!indicator_request_current(request) || !corne_flash_visible(request) || !acquire_widget_strip_locked()) {")
+    s=once(s,"    if(!request.repeat_count)return;","    if(!corne_flash_visible(&request))return;")
     return s

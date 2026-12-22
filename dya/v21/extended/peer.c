@@ -225,6 +225,10 @@ static int peer_values(unsigned page,int32_t *v){
         for(unsigned j=0;j<4;j++){int32_t a[3];int rc=corne_columns_get(111u+(page-205u)*4+j,a);if(rc)return rc;v[j]=a[0];}
     }
     else if(page>=213u&&page<=218u){return corne_columns_get(143u+page-213u,v);}
+    else if(page>=219u&&page<=221u){
+        extern int corne_power_audit_page(unsigned page,int32_t *out);
+        return corne_power_audit_page(page-219u,v);
+    }
 
     else if(page>=60&&page<=73){
         unsigned i=(page-60)/2,half=(page-60)%2;

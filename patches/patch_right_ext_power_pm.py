@@ -11,6 +11,7 @@ import stat
 import tempfile
 
 UPSTREAM_SHA256 = "3d0a2ef19e6ba11c296435dae7576a08fece9ae0327c1ac75dba759d88c5b945"
+PREVIOUS_V37_SHA256 = "0a29097a5e83fbebd314bd5398ea28b5669839566351bd36b9c34a1131e22ebf"
 MARKER = b"CORNE_EXT_POWER_PM_V8"
 
 def normalized(data):
@@ -29,7 +30,7 @@ def main():
     if old == new:
         print("EXT_POWER V8 already installed")
         return
-    if hashlib.sha256(normalized(old)).hexdigest() != UPSTREAM_SHA256:
+    if hashlib.sha256(normalized(old)).hexdigest() not in (UPSTREAM_SHA256, PREVIOUS_V37_SHA256):
         raise RuntimeError("unexpected ZMK EXT_POWER source; restore pinned edf5c08")
     mode = stat.S_IMODE(path.stat().st_mode)
     fd, temporary = tempfile.mkstemp(prefix=path.name+".", dir=path.parent)

@@ -12,7 +12,7 @@ class ManualLedTest(unittest.TestCase):
  def test_real_worker_and_admission(self):
   for role in ('left','right'):
    src=patch_widget(flash_widget(extend_widget((ROOT/'patches/ws2812_widget.c').read_text())),role)
-   worker=src[src.index('static bool corne_led_test_allowed(void) {'):src.index('static void execute_indicator_request(',src.index('static bool corne_led_test_allowed(void) {'))]
+   worker=src[src.index('static bool corne_led_test_allowed(void) {'):src.index('static bool corne_flash_visible(',src.index('static bool corne_led_test_allowed(void) {'))]
    admission=src[src.index('int corne_led_test_request(unsigned pixel){'):src.index('#if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)',src.index('int corne_led_test_request(unsigned pixel){'))]
    harness=r"""
 #include <assert.h>

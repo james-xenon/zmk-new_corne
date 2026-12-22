@@ -142,6 +142,6 @@ int main(void){
   rpc=(ROOT/'dya/v21/corne_v21_rpc.c').read_text()
   self.assertIn('case 63:',rpc);self.assertIn('case 64:',rpc)
   self.assertIn('q.op==60||q.op==63||q.op==66;',rpc)
-  self.assertIn('(page>=146u&&page<=218u)||',(ROOT/'dya/v21/v22/message_wire.h').read_text())
+  self.assertIn('(page>=146u&&page<=221u)||',(ROOT/'dya/v21/v22/message_wire.h').read_text())
   self.assertIn('else if(page==146u)corne_diag_status(v);',(ROOT/'dya/v21/extended/peer.c').read_text())
 if __name__=='__main__':unittest.main()

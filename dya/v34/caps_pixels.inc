@@ -14,14 +14,23 @@ static bool caps_update_view(uint32_t mask,uint8_t brightness,uint8_t mode,uint3
     if(changed){caps_view.mask=mask;caps_view.brightness=brightness;caps_view.mode=mode;caps_view.color=color;caps_started_ms=k_uptime_get_32();}
     k_spin_unlock(&caps_view_lock,k);return changed;
 }
-static bool corne_caps_visible(void){
+/* Peak visibility, not the instantaneous animation trough. Preserve
+ * black Caps masks over layer colors without powering a fully black strip. */
+static bool corne_caps_peak_visible(uint32_t *active_mask){
     uint8_t brightness,mode;uint32_t mask,color,start;
     caps_read_view(&mask,&brightness,&mode,&color,&start);
+    *active_mask=mask&63u;
     for(unsigned i=0;i<6;i++)if(mask&BIT(i)){
         int32_t v[3];corne_columns_get(CORNE_COL_CAPS_BASE+i,v);
-        if(v[0]<0?(brightness&&color):(v[1]&&v[0]))return true;
+        uint32_t rgb=v[0]<0?color:(uint32_t)v[0];
+        unsigned br=v[0]<0?brightness:(unsigned)v[1];
+        if(corne_color_visible(hex_to_rgb(rgb),br))return true;
     }
     return false;
+}
+static bool corne_caps_visible(void){
+    uint32_t mask;
+    return corne_caps_peak_visible(&mask);
 }
 static void caps_animation_work_fn(struct k_work *work);
 K_WORK_DELAYABLE_DEFINE(caps_animation_work,caps_animation_work_fn);
@@ -59,7 +68,7 @@ static void corne_caps_draw(void){
         pixels[i]=(struct led_rgb){.r=(uint16_t)rgb.r*level/100u,
                                    .g=(uint16_t)rgb.g*level/100u,
                                    .b=(uint16_t)rgb.b*level/100u};
-        animated|=effect!=0&&br!=0;
+        animated|=effect!=0&&corne_color_visible(rgb,br);
     }
     if(animated&&!display_is_idle()&&atomic_get(&activity_active)&&zmk_activity_get_state()==ZMK_ACTIVITY_ACTIVE)
         (void)k_work_reschedule(&caps_animation_work,K_MSEC(40));
