@@ -109,8 +109,8 @@ def installer_checks():
         else:
             raise AssertionError("Missing activity source accepted")
     assert install.version_header(REVISION)==(
-        b'#pragma once\n#define CORNE_CONFIG_VERSION "Corne V39 0123456789ab"\n'
-        b'#define CORNE_MODULE_VERSION "Corne V39"\n')
+        b'#pragma once\n#define CORNE_CONFIG_VERSION "Corne V39.1 0123456789ab"\n'
+        b'#define CORNE_MODULE_VERSION "Corne V39.1"\n')
     for value in (None,"","not-a-commit","1"*39,"f"*41,'a"*40'):
         try: install.version_header(value)
         except RuntimeError: pass
@@ -171,7 +171,7 @@ def container_revision_checks():
 
 def workflow_checks():
     workflow=yaml.safe_load((ROOT/".github/workflows/build.yml").read_text())
-    assert workflow["name"]=="Build Corne V39"
+    assert workflow["name"]=="Build Corne V39.1"
     steps=workflow["jobs"]["build"]["steps"]
     by_name={s["name"]:s for s in steps}
     restore=by_name["Cache west modules"]

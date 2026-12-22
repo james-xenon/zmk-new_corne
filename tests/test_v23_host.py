@@ -100,9 +100,16 @@ class TestV23(unittest.TestCase):
             self.assertTrue(r["legacy_uf2_compatible"])
             self.assertEqual(r["method"],"UF2")
             self.assertFalse(r["hardware_tested"])
-            self.assertEqual(set(f.relative_to(out).as_posix() for f in out.rglob("*") if f.is_file()),
-                             {("Recovery/" if target.startswith("settings_reset") else "")+target+".uf2","Reports/"+target+"_flash_report.json"})
+            self.assertEqual({f.name for f in out.iterdir()},{target+".uf2"})
+            self.assertTrue((out/(target+".uf2")).is_file())
             self.assertTrue((audit/"stock_display/final-linker.map").is_file())
+            # Reset firmware also remains a flat, clearly named UF2.
+            put(100000,"reset")
+            reset_audit=d/"reset-audit";reset_out=d/"reset-output"
+            p.record(build,reset_audit,"settings_reset_left","reset",commit)
+            p.publish(build,reset_audit,reset_out,"settings_reset_left","reset",commit)
+            self.assertEqual({f.name for f in reset_out.iterdir()},{"settings_reset_left.uf2"})
+            self.assertTrue((reset_out/"settings_reset_left.uf2").is_file())
 
     def test_release_budget(self):
         # Test exact boundary on the padded UF2 application, with the
@@ -178,7 +185,7 @@ int main(void){{return 0;}}
 
     def test_workflow(self):
         wf=yaml.safe_load((ROOT/".github/workflows/build.yml").read_text())
-        self.assertEqual(wf["name"],"Build Corne V39")
+        self.assertEqual(wf["name"],"Build Corne V39.1")
         steps=wf["jobs"]["build"]["steps"]
         names=[x["name"] for x in steps]
         self.assertIn("Verify original nice_view hardware and direct renderer",names)

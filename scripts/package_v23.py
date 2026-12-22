@@ -174,7 +174,7 @@ def publish(build,audit,out,target,profile,commit):
     require(report["legacy_uf2_compatible"],
             "V23 exceeds UF2 0.6.0 limit. No flash artifact will be published.")
     require(report["release_budget_compatible"],
-            "V39 exceeds the 500 KiB release budget. "
+            "V39.1 exceeds the 500 KiB release budget. "
             f"Padded application: {report['uf2_payload_bytes']} bytes; "
             f"maximum: {RELEASE_BUDGET} bytes. "
             "No flash artifact will be published.")
@@ -184,12 +184,10 @@ def publish(build,audit,out,target,profile,commit):
         stage.mkdir()
         # Stock display firmware keeps the traditional four artifact names.
         filename=target+".uf2"
-        destination=stage/("Recovery" if target.startswith("settings_reset") else "")
-        destination.mkdir(parents=True,exist_ok=True)
-        shutil.copyfile(build/"zephyr/zmk.uf2",destination/filename)
-        report.update({"method":"UF2","file":str((destination/filename).relative_to(stage))})
-        reports=stage/"Reports";reports.mkdir()
-        write_json(reports/(target+"_flash_report.json"),report)
+        # User-facing firmware archive: flat UF2 files only. Internal size
+        # evidence and the validation gates above remain unchanged.
+        shutil.copyfile(build/"zephyr/zmk.uf2",stage/filename)
+        report.update({"method":"UF2","file":filename})
         stage.rename(out)
     print(json.dumps(report,indent=2))
     return report

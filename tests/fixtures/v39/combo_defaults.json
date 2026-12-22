@@ -1,0 +1,382 @@
+[
+  {
+    "name": "combo_rt_caps",
+    "positions": [
+      4,
+      5
+    ],
+    "timeout": 150,
+    "idle": 150,
+    "layers": [
+      0,
+      1,
+      19
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_qw_tog13_on",
+    "positions": [
+      1,
+      2
+    ],
+    "timeout": 80,
+    "idle": 150,
+    "layers": [
+      0,
+      1
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_tab_q_esc",
+    "positions": [
+      0,
+      1
+    ],
+    "timeout": 50,
+    "idle": 100,
+    "layers": [
+      0,
+      1,
+      13,
+      14,
+      16,
+      19,
+      20,
+      21,
+      2,
+      5,
+      3,
+      4,
+      7,
+      6,
+      8,
+      9,
+      22
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_qw_tog13_off",
+    "positions": [
+      1,
+      2
+    ],
+    "timeout": 80,
+    "idle": 150,
+    "layers": [
+      20
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_er_nav3",
+    "positions": [
+      3,
+      4
+    ],
+    "timeout": 150,
+    "idle": 150,
+    "layers": [
+      0,
+      1,
+      19
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_sqt_esc_speedtype",
+    "positions": [
+      27,
+      41
+    ],
+    "timeout": 80,
+    "idle": 150,
+    "layers": [
+      0,
+      1,
+      19,
+      16
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_fd_nav",
+    "positions": [
+      16,
+      17
+    ],
+    "timeout": 50,
+    "idle": 100,
+    "layers": [
+      0,
+      1,
+      19
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_service",
+    "positions": [
+      42,
+      43
+    ],
+    "timeout": 50,
+    "idle": 100,
+    "layers": [
+      0,
+      1,
+      19
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_yu_nav2_double_tap",
+    "positions": [
+      7,
+      8
+    ],
+    "timeout": 80,
+    "idle": 150,
+    "layers": [
+      0,
+      1,
+      13
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_jk_backspace",
+    "positions": [
+      23,
+      24
+    ],
+    "timeout": 50,
+    "idle": 100,
+    "layers": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      20,
+      21,
+      8,
+      9,
+      22,
+      12,
+      13,
+      14,
+      19
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_kl_delete",
+    "positions": [
+      24,
+      25
+    ],
+    "timeout": 50,
+    "idle": 100,
+    "layers": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      22,
+      9,
+      12,
+      13,
+      14,
+      19,
+      20,
+      21
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_lh_bspc",
+    "positions": [
+      16,
+      17
+    ],
+    "timeout": 50,
+    "idle": 100,
+    "layers": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      13,
+      14,
+      20,
+      21,
+      22
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_lh_del",
+    "positions": [
+      15,
+      16
+    ],
+    "timeout": 50,
+    "idle": 100,
+    "layers": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      22,
+      13,
+      14,
+      20,
+      21
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_left_thumb_e_numb",
+    "positions": [
+      18,
+      43
+    ],
+    "timeout": 200,
+    "idle": 100,
+    "layers": [
+      0,
+      3
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_left_thumb_e_numb_kp",
+    "positions": [
+      18,
+      43
+    ],
+    "timeout": 200,
+    "idle": 100,
+    "layers": [
+      1,
+      8
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_right_thumb_i_symb_ru",
+    "positions": [
+      22,
+      46
+    ],
+    "timeout": 200,
+    "idle": 100,
+    "layers": [
+      0,
+      2
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_right_thumb_i_symb_eng",
+    "positions": [
+      22,
+      46
+    ],
+    "timeout": 200,
+    "idle": 100,
+    "layers": [
+      1,
+      7
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_wert_gaming_toggle",
+    "positions": [
+      2,
+      3,
+      4,
+      5
+    ],
+    "timeout": 100,
+    "idle": 250,
+    "layers": [
+      0,
+      1,
+      2,
+      3,
+      7,
+      13,
+      16,
+      19,
+      20
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_iop_lbkt_reset",
+    "positions": [
+      9,
+      10,
+      11,
+      12
+    ],
+    "timeout": 100,
+    "idle": 250,
+    "layers": [
+      0,
+      1,
+      2,
+      3,
+      7,
+      13,
+      16,
+      19,
+      20
+    ],
+    "slow": false
+  },
+  {
+    "name": "combo_comma_dot_fslh_esc_reset_kp",
+    "positions": [
+      38,
+      39,
+      40,
+      41
+    ],
+    "timeout": 100,
+    "idle": 250,
+    "layers": [
+      0,
+      1,
+      2,
+      3,
+      7,
+      13,
+      16,
+      19,
+      20
+    ],
+    "slow": false
+  }
+]
